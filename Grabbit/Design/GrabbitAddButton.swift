@@ -8,9 +8,9 @@ import SwiftUI
 struct GrabbitAddButtonLabel: View {
     var body: some View {
         Image(systemName: "plus")
-            .font(.system(size: 22, weight: .semibold))
+            .font(.system(size: 24, weight: .semibold))
             .foregroundStyle(DesignTokens.Color.textOnPrimary)
-            .frame(width: 56, height: 56)
+            .frame(width: 64, height: 64)
             .background(DesignTokens.Color.primary, in: Circle())
             .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
     }
