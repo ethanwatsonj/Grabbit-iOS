@@ -10,7 +10,7 @@ Open `Grabbit.xcodeproj` in Xcode, or open this folder in Cursor. Run the **Grab
 
 - Library of screenshots and videos, grouped by project
 - Import from Photos and Files, camera stills, the share sheet, and a Control Center screen recording
-- Auto Organize (Apple Foundation Models, optional Gemini key, OCR fallback). Suggestions are reviewed before anything moves
+- Tidy (Apple Foundation Models, optional Gemini key, OCR fallback). Suggestions are reviewed before anything moves
 - Screenshot tools: Select, Spotlight, Crop, Text, Stickers
 - Video tools: Select, Zoom, Text, with a timeline and an exported `(annotated).mp4`
 

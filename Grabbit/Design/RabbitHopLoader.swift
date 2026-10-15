@@ -50,7 +50,7 @@ struct RabbitHopLoader: View {
                 .contentTransition(.identity)
         }
         .frame(width: pointSize.width, height: pointSize.height)
-        .accessibilityLabel(isAnimating ? "Auto-organizing" : "Auto Organize")
+        .accessibilityLabel(isAnimating ? "Tidying" : "Tidy")
     }
 
     private func hopFrameIndex(at date: Date) -> Int {

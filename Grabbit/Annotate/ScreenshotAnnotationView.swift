@@ -46,6 +46,8 @@ struct ScreenshotAnnotationView: View {
     @State private var spotlightSettingsBaseline: AnnotationSnapshot?
     @State private var spotlightBlurCache = SpotlightBlurCache()
     @State private var spotlightButtonFrame: CGRect = .zero
+    @State private var sharePayload: SharePayload?
+    @State private var sharing = false
 
     private let emojis = ["😀", "👍", "❤️", "🔥", "✅", "👀", "⭐️", "💡"]
 
@@ -152,8 +154,18 @@ struct ScreenshotAnnotationView: View {
                                 Image(systemName: "ellipsis")
                             }
                             .accessibilityLabel("More")
+                            Button(sharing ? "Sharing" : "Share") {
+                                Task { await shareAnnotated() }
+                            }
+                            .buttonStyle(GrabbitButtonStyle(prominent: true))
+                            .disabled(sharing || image == nil)
                         }
                     }
+                }
+            }
+            .sheet(item: $sharePayload) { payload in
+                ActivityShareSheet(items: payload.items) {
+                    sharePayload = nil
                 }
             }
             .captureIdentityDrawer(isPresented: $showIdentityDrawer, entryID: entryID)
@@ -337,23 +349,45 @@ struct ScreenshotAnnotationView: View {
         let snapshot = marks
         let base = image
         Task {
-            let urls = snapshot.compactMap { mark -> URL? in
-                guard !mark.stickerURL.isEmpty else { return nil }
-                return URL(string: mark.stickerURL)
-            }
-            await SlackmojiImageCache.shared.prefetch(urls)
-            var images = loadedStickers
-            for url in urls {
-                if images[url.absoluteString] == nil {
-                    images[url.absoluteString] = SlackmojiImageCache.shared.cached(url)
-                }
-            }
-            if let base {
-                let flattened = MarkupRenderer.flatten(image: base, marks: snapshot, stickerImages: images)
+            if let flattened = await flattenedImage(base: base, marks: snapshot) {
                 _ = library.replaceScreenshot(id: entryID, with: flattened)
             }
             dismiss()
         }
+    }
+
+    private func shareAnnotated() async {
+        guard !sharing else { return }
+        commitPendingCropIfNeeded()
+        sharing = true
+        defer { sharing = false }
+        guard let flattened = await flattenedImage(base: image, marks: marks),
+              let data = flattened.pngData() else { return }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Grabbit-\(entryID.uuidString)")
+            .appendingPathExtension("png")
+        do {
+            try data.write(to: url, options: .atomic)
+            sharePayload = SharePayload(items: [url])
+        } catch {
+            return
+        }
+    }
+
+    private func flattenedImage(base: UIImage?, marks snapshot: [Markup]) async -> UIImage? {
+        guard let base else { return nil }
+        let urls = snapshot.compactMap { mark -> URL? in
+            guard !mark.stickerURL.isEmpty else { return nil }
+            return URL(string: mark.stickerURL)
+        }
+        await SlackmojiImageCache.shared.prefetch(urls)
+        var images = loadedStickers
+        for url in urls {
+            if images[url.absoluteString] == nil {
+                images[url.absoluteString] = SlackmojiImageCache.shared.cached(url)
+            }
+        }
+        return MarkupRenderer.flatten(image: base, marks: snapshot, stickerImages: images)
     }
 
     private func refreshStickerImages(including extra: URL? = nil) {

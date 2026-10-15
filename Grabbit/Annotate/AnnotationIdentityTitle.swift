@@ -61,16 +61,35 @@ struct CaptureIdentityDrawer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
-            HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
+            ZStack {
                 Text("Edit details")
                     .font(DesignTokens.Typography.title)
                     .foregroundStyle(DesignTokens.Color.textPrimary)
                     .lineLimit(1)
-                Spacer(minLength: DesignTokens.Spacing.sm)
-                Button("Auto Organize", action: beginOrganize)
-                    .buttonStyle(GrabbitButtonStyle())
-                    .disabled(organizePhase == .loading)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(maxWidth: .infinity)
+
+                HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(DesignTokens.Color.textPrimary)
+                            .frame(width: 36, height: 36)
+                            .background(DesignTokens.Color.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
+                                    .strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close")
+
+                    Spacer(minLength: DesignTokens.Spacing.sm)
+
+                    Button("Tidy", action: beginOrganize)
+                        .buttonStyle(GrabbitButtonStyle())
+                        .disabled(organizePhase == .loading)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
             }
 
             CaptureProjectField(project: $project, options: library.projectNames) {
@@ -82,13 +101,9 @@ struct CaptureIdentityDrawer: View {
                 organizeSuggestion
             }
 
-            HStack(spacing: DesignTokens.Spacing.sm) {
-                Button("Cancel", action: onClose)
-                    .buttonStyle(GrabbitButtonStyle(fillsWidth: true))
-                Button("Save", action: save)
-                    .buttonStyle(GrabbitButtonStyle(prominent: true, fillsWidth: true))
-                    .disabled(!canSave)
-            }
+            Button("Save", action: save)
+                .buttonStyle(GrabbitButtonStyle(prominent: true, fillsWidth: true))
+                .disabled(!canSave)
         }
         .padding(.horizontal, DesignTokens.Spacing.lg)
         .padding(.top, DesignTokens.Spacing.xl)
@@ -107,19 +122,19 @@ struct CaptureIdentityDrawer: View {
                         text: currentPathLabel,
                         isShimmering: true,
                         font: DesignTokens.Typography.font(size: 15),
-                        voiceOverLabel: "\(currentPathLabel), auto-organizing"
+                        voiceOverLabel: "\(currentPathLabel), tidying"
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
                     RabbitHopLoader(size: .compact)
                         .foregroundStyle(DesignTokens.Color.textSecondary)
-                        .accessibilityLabel("Auto-organizing")
+                        .accessibilityLabel("Tidying")
                 }
             } else if showsSuggestion {
                 suggestionFields
                     .scaleEffect(organizePhase == .rejecting ? 0.96 : 1, anchor: .top)
                     .opacity(organizePhase == .rejecting ? 0 : 1)
             } else if organizePhase == .none {
-                Text("No suggestions — set Project manually, or try Auto Organize again.")
+                Text("No suggestions — set Project manually, or try Tidy again.")
                     .font(DesignTokens.Typography.font(size: 13))
                     .foregroundStyle(DesignTokens.Color.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

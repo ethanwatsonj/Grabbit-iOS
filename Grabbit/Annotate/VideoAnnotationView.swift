@@ -28,8 +28,10 @@ struct VideoAnnotationView: View {
     @State private var textFill: TextBackgroundStyle = .none
     @State private var textAnchor = CGPoint(x: 0.5, y: 0.5)
     @State private var textStageSize: CGSize = .zero
-    @State private var exporting = false
-    @State private var exportError: String?
+    @State private var sharing = false
+    @State private var shareError: String?
+    @State private var sharePayload: SharePayload?
+    @State private var isPlaying = false
     @State private var timeObserver: Any?
     @State private var undoStack: [AnnotationSnapshot] = []
     @State private var redoStack: [AnnotationSnapshot] = []
@@ -122,21 +124,44 @@ struct VideoAnnotationView: View {
                         }
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) {
+                ToolbarItemGroup(placement: .confirmationAction) {
                     if composingText {
                         Button("Done") { commitComposer() }
                             .fontWeight(.semibold)
                     } else {
-                        Button(exporting ? "Exporting" : "Export") { Task { await export() } }
-                            .buttonStyle(GrabbitButtonStyle(prominent: true))
-                            .disabled(exporting)
+                        HStack(spacing: 8) {
+                            Button(action: undo) {
+                                Image(systemName: "arrow.uturn.backward")
+                            }
+                            .accessibilityLabel("Undo")
+                            .disabled(undoStack.isEmpty)
+                            Button(action: redo) {
+                                Image(systemName: "arrow.uturn.forward")
+                            }
+                            .accessibilityLabel("Redo")
+                            .disabled(redoStack.isEmpty)
+                            Menu {
+                                Button(sharing ? "Sharing…" : "Share") {
+                                    Task { await shareAnnotated() }
+                                }
+                                .disabled(sharing)
+                            } label: {
+                                Image(systemName: "ellipsis")
+                            }
+                            .accessibilityLabel("More")
+                        }
                     }
                 }
             }
-            .alert("Export", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+            .sheet(item: $sharePayload) { payload in
+                ActivityShareSheet(items: payload.items) {
+                    sharePayload = nil
+                }
+            }
+            .alert("Share", isPresented: Binding(get: { shareError != nil }, set: { if !$0 { shareError = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text(exportError ?? "")
+                Text(shareError ?? "")
             }
             .captureIdentityDrawer(isPresented: $showIdentityDrawer, entryID: entryID)
             .onChange(of: composingText) { _, composing in
@@ -149,13 +174,30 @@ struct VideoAnnotationView: View {
 
     private var timeline: some View {
         VStack(spacing: 8) {
-            Slider(value: $currentTime, in: 0...max(duration, 0.1)) { editing in
-                guard let player else { return }
-                if !editing {
-                    player.seek(to: CMTime(seconds: currentTime, preferredTimescale: 600))
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                Button(action: togglePlayback) {
+                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                        .frame(width: 36, height: 36)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isPlaying ? "Pause" : "Play")
+                .disabled(player == nil)
+
+                Slider(value: $currentTime, in: 0...max(duration, 0.1)) { editing in
+                    guard let player else { return }
+                    if editing {
+                        if isPlaying {
+                            player.pause()
+                            isPlaying = false
+                        }
+                    } else {
+                        player.seek(to: CMTime(seconds: currentTime, preferredTimescale: 600))
+                    }
+                }
+                .tint(DesignTokens.Color.primaryBright)
             }
-            .tint(DesignTokens.Color.primaryBright)
             if let selected = selectedMark {
                 VStack(spacing: 8) {
                     HStack {
@@ -198,26 +240,23 @@ struct VideoAnnotationView: View {
                     tool = item
                 }
             }
-        ) {
-            HStack(spacing: 0) {
-                Button(action: undo) {
-                    Image(systemName: "arrow.uturn.backward")
-                        .foregroundStyle(DesignTokens.Color.textPrimary)
-                        .frame(width: 44, height: 44)
+        )
+    }
+
+    private func togglePlayback() {
+        guard let player else { return }
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            if currentTime >= duration - 0.05 {
+                player.seek(to: .zero) { _ in
+                    player.play()
+                    isPlaying = true
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Undo")
-                .disabled(undoStack.isEmpty)
-                .opacity(undoStack.isEmpty ? 0.4 : 1)
-                Button(action: redo) {
-                    Image(systemName: "arrow.uturn.forward")
-                        .foregroundStyle(DesignTokens.Color.textPrimary)
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Redo")
-                .disabled(redoStack.isEmpty)
-                .opacity(redoStack.isEmpty ? 0.4 : 1)
+            } else {
+                player.play()
+                isPlaying = true
             }
         }
     }
@@ -250,8 +289,15 @@ struct VideoAnnotationView: View {
             duration = seconds.isFinite ? seconds : 1
         }
         let interval = CMTime(seconds: 0.1, preferredTimescale: 600)
-        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [player] time in
             currentTime = time.seconds
+            let ended = duration > 0 && time.seconds >= duration - 0.05
+            if ended, player.rate != 0 {
+                player.pause()
+                isPlaying = false
+            } else {
+                isPlaying = player.rate != 0
+            }
         }
     }
 
@@ -261,6 +307,7 @@ struct VideoAnnotationView: View {
         }
         timeObserver = nil
         player?.pause()
+        isPlaying = false
     }
 
     private func drag(in size: CGSize) -> some Gesture {
@@ -386,18 +433,18 @@ struct VideoAnnotationView: View {
         tool = .select
     }
 
-    private func export() async {
+    private func shareAnnotated() async {
         guard let entry = library.entry(id: entryID) else { return }
-        exporting = true
-        defer { exporting = false }
+        sharing = true
+        defer { sharing = false }
         do {
             let url = try await AnnotatedVideoExporter.export(sourceURL: entry.fileURL, marks: marks)
             if url != entry.fileURL {
                 _ = library.addRecording(at: url, name: url.lastPathComponent)
             }
-            dismiss()
+            sharePayload = SharePayload(items: [url])
         } catch {
-            exportError = error.localizedDescription
+            shareError = error.localizedDescription
         }
     }
 

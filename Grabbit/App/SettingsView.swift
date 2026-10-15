@@ -19,11 +19,10 @@ struct SettingsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxl) {
-                    autoOrganizeSection
                     icloudSection
                     photosSection
+                    autoOrganizeSection
                     designSection
-                    librarySection
                 }
                 .padding(DesignTokens.Spacing.lg)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -44,7 +43,7 @@ struct SettingsView: View {
 
     private var autoOrganizeSection: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-            sectionHeader("Auto Organize")
+            sectionHeader("Tidy")
 
             providerRow(.appleFM) { appleFMStatus }
 
@@ -191,13 +190,6 @@ struct SettingsView: View {
                         .foregroundStyle(DesignTokens.Color.textSecondary)
                 }
             }
-        }
-    }
-
-    private var librarySection: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-            sectionHeader("Library")
-            sectionFooter("Captures are stored in the Grabbit folder shared with the share sheet and screen recording extension.")
         }
     }
 
