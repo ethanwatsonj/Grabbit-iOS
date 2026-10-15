@@ -115,7 +115,7 @@ struct LibraryView: View {
                     showSettings = true
                 } label: {
                     Image(systemName: "gearshape")
-                        .font(.system(size: 17, weight: .regular))
+                        .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(DesignTokens.Color.textPrimary)
                         .frame(width: 44, height: 44)
                 }
