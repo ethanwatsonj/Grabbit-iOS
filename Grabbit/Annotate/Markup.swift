@@ -1,0 +1,422 @@
+//
+//  Markup.swift
+//  Grabbit
+//
+
+import CoreGraphics
+import Foundation
+import SwiftUI
+import UIKit
+
+nonisolated enum AnnotationTool: String, CaseIterable, Identifiable, Sendable {
+    case select, spotlight, crop, text, emoji, zoom
+
+    var id: String { rawValue }
+
+    static let screenshotTools: [AnnotationTool] = [.select, .spotlight, .crop, .text, .emoji]
+    static let videoTools: [AnnotationTool] = [.select, .zoom, .text]
+
+    var symbol: String {
+        switch self {
+        case .select: return "lasso"
+        case .spotlight: return "squareshape.dotted.squareshape"
+        case .crop: return "crop"
+        case .text: return "textformat"
+        case .emoji: return "face.smiling"
+        case .zoom: return "plus.magnifyingglass"
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .select: return "Select"
+        case .spotlight: return "Spotlight"
+        case .crop: return "Crop"
+        case .text: return "Text"
+        case .emoji: return "Sticker"
+        case .zoom: return "Zoom"
+        }
+    }
+}
+
+struct AnnotationSnapshot: Equatable {
+    var marks: [Markup]
+    var selectedID: UUID?
+    var image: UIImage? = nil
+
+    static func == (lhs: AnnotationSnapshot, rhs: AnnotationSnapshot) -> Bool {
+        lhs.marks == rhs.marks && lhs.selectedID == rhs.selectedID && lhs.image === rhs.image
+    }
+}
+
+struct Markup: Identifiable, Equatable {
+    var id = UUID()
+    var kind: AnnotationTool
+    /// Normalized rect, origin at the top-left of the image.
+    var rect: CGRect
+    var text: String = ""
+    /// Remote Slackmoji image. Empty for Unicode stickers.
+    var stickerURL: String = ""
+    var color: UInt32 = 0xFFFFFF
+    var fontStyle: String = TextFontStyle.classic.rawValue
+    var textAlignment: String = TextAlignmentStyle.center.rawValue
+    var textBackground: String = TextBackgroundStyle.none.rawValue
+    var blur: Bool = false
+    var startTime: Double = 0
+    var visibleDuration: Double = 2
+    var zoomScale: CGFloat = 2
+
+    func contains(_ point: CGPoint) -> Bool {
+        rect.insetBy(dx: -0.02, dy: -0.02).contains(point)
+    }
+
+    func isVisible(at time: Double) -> Bool {
+        time >= startTime && time <= startTime + visibleDuration
+    }
+}
+
+enum MarkupRenderer {
+    static func flatten(image: UIImage, marks: [Markup], stickerImages: [String: UIImage] = [:]) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
+        return renderer.image { context in
+            let canvas = CGRect(origin: .zero, size: image.size)
+            let spots = marks.filter { $0.kind == .spotlight && $0.rect.width > 0.01 && $0.rect.height > 0.01 }
+            let base: UIImage
+            if spots.contains(where: \.blur), let blurred = blurred(image) {
+                base = blurred
+            } else {
+                base = image
+            }
+            base.draw(in: canvas)
+            if !spots.isEmpty {
+                context.cgContext.setFillColor(UIColor.black.withAlphaComponent(0.45).cgColor)
+                context.cgContext.fill(canvas)
+                for spot in spots {
+                    let hole = pixelRect(spot.rect, in: image.size)
+                    context.cgContext.saveGState()
+                    context.cgContext.clip(to: hole)
+                    image.draw(in: canvas)
+                    context.cgContext.restoreGState()
+                    context.cgContext.setStrokeColor(UIColor.white.withAlphaComponent(0.9).cgColor)
+                    context.cgContext.setLineWidth(2)
+                    context.cgContext.stroke(hole)
+                }
+            }
+            for mark in marks where mark.kind == .text || mark.kind == .emoji {
+                drawLabel(mark, in: image.size, stickerImages: stickerImages, context: context.cgContext)
+            }
+        }
+    }
+
+    static func cropped(_ image: UIImage, to normalized: CGRect) -> UIImage {
+        let rect = pixelRect(normalized, in: image.size)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        let renderer = UIGraphicsImageRenderer(size: rect.size, format: format)
+        return renderer.image { _ in
+            image.draw(at: CGPoint(x: -rect.origin.x, y: -rect.origin.y))
+        }
+    }
+
+    static func pixelRect(_ normalized: CGRect, in size: CGSize) -> CGRect {
+        CGRect(
+            x: normalized.origin.x * size.width,
+            y: normalized.origin.y * size.height,
+            width: normalized.width * size.width,
+            height: normalized.height * size.height
+        )
+    }
+
+    static func aspectFit(_ imageSize: CGSize, in bounds: CGRect) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
+        let scale = min(bounds.width / imageSize.width, bounds.height / imageSize.height)
+        let size = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+        return CGRect(
+            x: bounds.midX - size.width / 2,
+            y: bounds.midY - size.height / 2,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    private static func drawLabel(_ mark: Markup, in size: CGSize, stickerImages: [String: UIImage], context: CGContext) {
+        let rect = pixelRect(mark.rect, in: size)
+        if mark.kind == .text {
+            TextMarkupDrawing.draw(mark, in: rect, canvasHeight: size.height, context: context)
+            return
+        }
+        if !mark.stickerURL.isEmpty, let sticker = stickerImages[mark.stickerURL] ?? URL(string: mark.stickerURL).flatMap(SlackmojiImageCache.shared.cached) {
+            sticker.draw(in: aspectFit(sticker.size, in: rect))
+            return
+        }
+        let fontSize = max(28, rect.height * 0.8)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: fontSize),
+        ]
+        NSAttributedString(string: mark.text, attributes: attributes).draw(in: rect)
+    }
+
+    private static func blurred(_ image: UIImage) -> UIImage? {
+        guard let ci = CIImage(image: image) else { return nil }
+        guard let filter = CIFilter(name: "CIGaussianBlur") else { return nil }
+        filter.setValue(ci, forKey: kCIInputImageKey)
+        filter.setValue(18, forKey: kCIInputRadiusKey)
+        guard let output = filter.outputImage else { return nil }
+        let context = CIContext()
+        let cropped = output.cropped(to: ci.extent)
+        guard let cg = context.createCGImage(cropped, from: ci.extent) else { return nil }
+        return UIImage(cgImage: cg, scale: image.scale, orientation: image.imageOrientation)
+    }
+}
+
+enum TextFontStyle: String, CaseIterable, Identifiable {
+    case classic, modern, script, typewriter, strong
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .classic: "Classic"
+        case .modern: "Modern"
+        case .script: "Script"
+        case .typewriter: "Typewriter"
+        case .strong: "Strong"
+        }
+    }
+
+    func uiFont(size: CGFloat) -> UIFont {
+        switch self {
+        case .classic:
+            return .systemFont(ofSize: size, weight: .bold)
+        case .modern:
+            let base = UIFont.systemFont(ofSize: size, weight: .semibold)
+            if let descriptor = base.fontDescriptor.withDesign(.rounded) {
+                return UIFont(descriptor: descriptor, size: size)
+            }
+            return base
+        case .script:
+            return UIFont(name: "SnellRoundhand-Bold", size: size * 1.12)
+                ?? .italicSystemFont(ofSize: size)
+        case .typewriter:
+            return UIFont(name: "AmericanTypewriter-Bold", size: size)
+                ?? .monospacedSystemFont(ofSize: size, weight: .bold)
+        case .strong:
+            return .systemFont(ofSize: size, weight: .black, width: .condensed)
+        }
+    }
+
+    func swiftUIFont(size: CGFloat) -> Font {
+        switch self {
+        case .classic:
+            .system(size: size, weight: .bold)
+        case .modern:
+            .system(size: size, weight: .semibold, design: .rounded)
+        case .script:
+            .custom("SnellRoundhand-Bold", size: size * 1.12)
+        case .typewriter:
+            .custom("AmericanTypewriter-Bold", size: size)
+        case .strong:
+            .system(size: size, weight: .black)
+        }
+    }
+}
+
+enum TextAlignmentStyle: String, CaseIterable, Identifiable {
+    case left, center, right
+
+    var id: String { rawValue }
+
+    var ns: NSTextAlignment {
+        switch self {
+        case .left: .left
+        case .center: .center
+        case .right: .right
+        }
+    }
+
+    var swiftUI: TextAlignment {
+        switch self {
+        case .left: .leading
+        case .center: .center
+        case .right: .trailing
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .left: "text.alignleft"
+        case .center: "text.aligncenter"
+        case .right: "text.alignright"
+        }
+    }
+
+    var next: TextAlignmentStyle {
+        switch self {
+        case .left: .center
+        case .center: .right
+        case .right: .left
+        }
+    }
+}
+
+enum TextBackgroundStyle: String, CaseIterable {
+    case none, highlight, solid
+
+    var next: TextBackgroundStyle {
+        switch self {
+        case .none: .highlight
+        case .highlight: .solid
+        case .solid: .none
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .none: "character"
+        case .highlight: "character.textbox"
+        case .solid: "a.square.fill"
+        }
+    }
+}
+
+extension Markup {
+    var resolvedFont: TextFontStyle { TextFontStyle(rawValue: fontStyle) ?? .classic }
+    var resolvedAlignment: TextAlignmentStyle { TextAlignmentStyle(rawValue: textAlignment) ?? .center }
+    var resolvedBackground: TextBackgroundStyle { TextBackgroundStyle(rawValue: textBackground) ?? .none }
+}
+
+enum TextMarkupDrawing {
+    static let textColors: [UInt32] = [0xFFFFFF, 0x171717, 0xFF4A45, 0xFF8A38, 0xF0A800, 0x2EC87A, 0x00B4D4, 0x5080FF, 0x9D66F0, 0xF04E88]
+
+    static func fontSize(canvasHeight: CGFloat) -> CGFloat {
+        max(18, canvasHeight * 0.052)
+    }
+
+    static func foregroundHex(color: UInt32, background: TextBackgroundStyle) -> UInt32 {
+        switch background {
+        case .none:
+            return color
+        case .highlight, .solid:
+            return isLight(color) ? 0x171717 : 0xFFFFFF
+        }
+    }
+
+    static func isLight(_ hex: UInt32) -> Bool {
+        let red = Double((hex >> 16) & 0xFF)
+        let green = Double((hex >> 8) & 0xFF)
+        let blue = Double(hex & 0xFF)
+        return (0.299 * red + 0.587 * green + 0.114 * blue) > 170
+    }
+
+    static func fittedRect(
+        text: String,
+        color: UInt32,
+        font: TextFontStyle,
+        alignment: TextAlignmentStyle,
+        background: TextBackgroundStyle,
+        anchor: CGPoint,
+        canvasSize: CGSize
+    ) -> CGRect {
+        guard canvasSize.width > 1, canvasSize.height > 1 else {
+            return CGRect(x: 0.2, y: 0.4, width: 0.6, height: 0.1)
+        }
+        var probe = Markup(kind: .text, rect: .zero, text: text, color: color)
+        probe.fontStyle = font.rawValue
+        probe.textAlignment = alignment.rawValue
+        probe.textBackground = background.rawValue
+        let size = measuredSize(text: text, mark: probe, fontSize: fontSize(canvasHeight: canvasSize.height), maxWidth: canvasSize.width * 0.86)
+        let width = min(0.9, max(0.12, size.width / canvasSize.width))
+        let height = min(0.72, max(0.05, size.height / canvasSize.height))
+        let x = min(max(0.02, anchor.x - width / 2), 1 - width - 0.02)
+        let y = min(max(0.02, anchor.y - height / 2), 1 - height - 0.02)
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    static func image(for mark: Markup, displaySize: CGSize, canvasHeight: CGFloat) -> UIImage? {
+        guard displaySize.width > 1, displaySize.height > 1 else { return nil }
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        format.scale = 0
+        let renderer = UIGraphicsImageRenderer(size: displaySize, format: format)
+        return renderer.image { context in
+            draw(mark, in: CGRect(origin: .zero, size: displaySize), canvasHeight: canvasHeight, context: context.cgContext)
+        }
+    }
+
+    static func draw(_ mark: Markup, in rect: CGRect, canvasHeight: CGFloat, context: CGContext) {
+        let trimmed = mark.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let fontSize = fontSize(canvasHeight: canvasHeight)
+        let background = mark.resolvedBackground
+        let inset = padding(background: background, fontSize: fontSize)
+        if background != .none {
+            let alpha: CGFloat = background == .highlight ? 0.78 : 1
+            context.saveGState()
+            UIColor(hex: mark.color).withAlphaComponent(alpha).setFill()
+            let radius = min(rect.height / 2, fontSize * 0.34)
+            UIBezierPath(roundedRect: rect, cornerRadius: radius).fill()
+            context.restoreGState()
+        }
+
+        let textRect = rect.insetBy(dx: inset.left, dy: inset.top)
+        let attributed = attributedString(trimmed, mark: mark, fontSize: fontSize)
+        if background == .none {
+            context.saveGState()
+            context.setShadow(offset: .zero, blur: max(2, fontSize * 0.12), color: outlineColor(for: mark.color).cgColor)
+            attributed.draw(with: textRect, options: [.usesLineFragmentOrigin], context: nil)
+            context.restoreGState()
+        }
+        attributed.draw(with: textRect, options: [.usesLineFragmentOrigin], context: nil)
+    }
+
+    private static func measuredSize(text: String, mark: Markup, fontSize: CGFloat, maxWidth: CGFloat) -> CGSize {
+        let inset = padding(background: mark.resolvedBackground, fontSize: fontSize)
+        let textMax = max(24, maxWidth - inset.left - inset.right)
+        let bounds = attributedString(text, mark: mark, fontSize: fontSize).boundingRect(
+            with: CGSize(width: textMax, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        )
+        let width = min(maxWidth, ceil(bounds.width) + inset.left + inset.right + fontSize * 0.15)
+        let height = ceil(bounds.height) + inset.top + inset.bottom
+        return CGSize(width: width, height: height)
+    }
+
+    private static func attributedString(_ text: String, mark: Markup, fontSize: CGFloat) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = mark.resolvedAlignment.ns
+        paragraph.lineBreakMode = .byWordWrapping
+        let color = UIColor(hex: foregroundHex(color: mark.color, background: mark.resolvedBackground))
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: mark.resolvedFont.uiFont(size: fontSize),
+            .foregroundColor: color,
+            .paragraphStyle: paragraph,
+        ]
+        return NSAttributedString(string: text, attributes: attributes)
+    }
+
+    private static func padding(background: TextBackgroundStyle, fontSize: CGFloat) -> UIEdgeInsets {
+        switch background {
+        case .none:
+            UIEdgeInsets(top: fontSize * 0.12, left: fontSize * 0.16, bottom: fontSize * 0.12, right: fontSize * 0.16)
+        case .highlight, .solid:
+            UIEdgeInsets(top: fontSize * 0.2, left: fontSize * 0.42, bottom: fontSize * 0.2, right: fontSize * 0.42)
+        }
+    }
+
+    private static func outlineColor(for hex: UInt32) -> UIColor {
+        isLight(hex) ? UIColor.black.withAlphaComponent(0.85) : UIColor.white.withAlphaComponent(0.9)
+    }
+}
+
+private extension UIColor {
+    convenience init(hex: UInt32) {
+        let red = CGFloat((hex >> 16) & 0xFF) / 255
+        let green = CGFloat((hex >> 8) & 0xFF) / 255
+        let blue = CGFloat(hex & 0xFF) / 255
+        self.init(red: red, green: green, blue: blue, alpha: 1)
+    }
+}

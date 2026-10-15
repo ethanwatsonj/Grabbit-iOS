@@ -1,0 +1,443 @@
+//
+//  VideoAnnotationView.swift
+//  Grabbit
+//
+
+import AVFoundation
+import SwiftUI
+import AVKit
+
+struct VideoAnnotationView: View {
+    @EnvironmentObject private var library: LibraryStore
+    @Environment(\.dismiss) private var dismiss
+    let entryID: UUID
+
+    @State private var player: AVPlayer?
+    @State private var duration: Double = 1
+    @State private var currentTime: Double = 0
+    @State private var marks: [Markup] = []
+    @State private var tool: AnnotationTool = .zoom
+    @State private var selectedID: UUID?
+    @State private var liveRect: CGRect?
+    @State private var composingText = false
+    @State private var editingTextID: UUID?
+    @State private var textDraft = ""
+    @State private var textColor: UInt32 = 0xFFFFFF
+    @State private var textFont: TextFontStyle = .classic
+    @State private var textAlign: TextAlignmentStyle = .center
+    @State private var textFill: TextBackgroundStyle = .none
+    @State private var textAnchor = CGPoint(x: 0.5, y: 0.42)
+    @State private var textStageSize: CGSize = .zero
+    @State private var exporting = false
+    @State private var exportError: String?
+    @State private var timeObserver: Any?
+    @State private var undoStack: [AnnotationSnapshot] = []
+    @State private var showIdentityDrawer = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if composingText {
+                    TextComposer(
+                        text: $textDraft,
+                        color: $textColor,
+                        fontStyle: $textFont,
+                        alignment: $textAlign,
+                        backgroundStyle: $textFill,
+                        anchor: $textAnchor,
+                        imageSize: nil,
+                        fillsBounds: true
+                    ) {
+                        if let player {
+                            VideoPlayer(player: player)
+                        }
+                    }
+                    .onPreferenceChange(TextStageSizeKey.self) { textStageSize = $0 }
+                } else {
+                    ZStack(alignment: .bottom) {
+                        ZStack {
+                            if let player {
+                                VideoPlayer(player: player)
+                                    .scaleEffect(activeZoomScale, anchor: activeZoomAnchor)
+                            }
+                            GeometryReader { proxy in
+                                Canvas { context, _ in
+                                    let frame = CGRect(origin: .zero, size: proxy.size)
+                                    for mark in visibleMarks where mark.kind == .text {
+                                        let rect = denormalize(mark.rect, in: frame)
+                                        if let rendered = TextMarkupDrawing.image(for: mark, displaySize: rect.size, canvasHeight: frame.height) {
+                                            context.draw(Image(uiImage: rendered), in: rect)
+                                        }
+                                    }
+                                    for mark in visibleMarks where mark.kind == .zoom {
+                                        let rect = denormalize(mark.rect, in: frame)
+                                        context.stroke(Path(rect), with: .color(.white), lineWidth: mark.id == selectedID ? 2.5 : 1.5)
+                                    }
+                                    if let liveRect {
+                                        context.stroke(Path(denormalize(liveRect, in: frame)), with: .color(.white), lineWidth: 1.5)
+                                    }
+                                }
+                                .gesture(drag(in: proxy.size))
+                            }
+                        }
+                        .background(Color.black)
+
+                        VStack(spacing: 8) {
+                            timeline
+                            if !showIdentityDrawer {
+                                annotationTools
+                            }
+                        }
+                        .padding(.horizontal, DesignTokens.Spacing.lg)
+                        .padding(.bottom, DesignTokens.Spacing.lg)
+                    }
+                }
+            }
+            .background(DesignTokens.Color.background)
+            .navigationTitle(composingText ? "Text" : "")
+            .navigationBarTitleDisplayMode(.inline)
+            .navigationBarBackButtonHidden(true)
+            .toolbarRole(.editor)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    if composingText {
+                        Button("Cancel") { cancelText() }
+                    } else {
+                        Button {
+                            dismiss()
+                        } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .accessibilityLabel("Close")
+                    }
+                }
+                if !composingText {
+                    ToolbarItem(placement: .principal) {
+                        AnnotationIdentityTitle(entryID: entryID) {
+                            showIdentityDrawer = true
+                        }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if composingText {
+                        Button("Done") { commitComposer() }
+                            .fontWeight(.semibold)
+                    } else {
+                        Button(exporting ? "Exporting" : "Export") { Task { await export() } }
+                            .buttonStyle(GrabbitButtonStyle(prominent: true))
+                            .disabled(exporting)
+                    }
+                }
+            }
+            .alert("Export", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(exportError ?? "")
+            }
+            .captureIdentityDrawer(isPresented: $showIdentityDrawer, entryID: entryID)
+            .onChange(of: composingText) { _, composing in
+                if composing { showIdentityDrawer = false }
+            }
+            .onAppear(perform: load)
+            .onDisappear(perform: teardown)
+        }
+    }
+
+    private var timeline: some View {
+        VStack(spacing: 8) {
+            Slider(value: $currentTime, in: 0...max(duration, 0.1)) { editing in
+                guard let player else { return }
+                if !editing {
+                    player.seek(to: CMTime(seconds: currentTime, preferredTimescale: 600))
+                }
+            }
+            .tint(DesignTokens.Color.primaryBright)
+            if let selected = selectedMark {
+                HStack {
+                    Text("Start")
+                    Slider(value: startBinding(selected), in: 0...max(duration, 0.1)) { editing in
+                        recordSliderEdit(editing)
+                    }
+                    Text("Length")
+                    Slider(value: durationBinding(selected), in: 0.2...max(duration, 0.2)) { editing in
+                        recordSliderEdit(editing)
+                    }
+                }
+                .font(DesignTokens.Typography.caption)
+                .foregroundStyle(DesignTokens.Color.textPrimary)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(DesignTokens.Color.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private var annotationTools: some View {
+        GrabbitToolRail(
+            items: AnnotationTool.videoTools.map { GrabbitToolItem($0) },
+            selectedID: tool.rawValue,
+            onSelect: { id in
+                guard let item = AnnotationTool(rawValue: id) else { return }
+                if item == .text {
+                    beginNewText()
+                } else {
+                    tool = item
+                }
+            }
+        ) {
+            Button(action: undo) {
+                Image(systemName: "arrow.uturn.backward")
+                    .foregroundStyle(DesignTokens.Color.textPrimary)
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Undo")
+            .disabled(undoStack.isEmpty)
+        }
+    }
+
+    private var visibleMarks: [Markup] {
+        marks.filter { $0.isVisible(at: currentTime) }
+    }
+
+    private var selectedMark: Markup? {
+        marks.first { $0.id == selectedID }
+    }
+
+    private var activeZoomScale: CGFloat {
+        visibleMarks.last { $0.kind == .zoom }?.zoomScale ?? 1
+    }
+
+    private var activeZoomAnchor: UnitPoint {
+        guard let zoom = visibleMarks.last(where: { $0.kind == .zoom }) else { return .center }
+        return UnitPoint(x: zoom.rect.midX, y: zoom.rect.midY)
+    }
+
+    private func load() {
+        guard let entry = library.entry(id: entryID) else { return }
+        let item = AVPlayerItem(url: entry.fileURL)
+        let player = AVPlayer(playerItem: item)
+        self.player = player
+        Task {
+            let asset = AVURLAsset(url: entry.fileURL)
+            let seconds = (try? await asset.load(.duration).seconds) ?? 1
+            duration = seconds.isFinite ? seconds : 1
+        }
+        let interval = CMTime(seconds: 0.1, preferredTimescale: 600)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+            currentTime = time.seconds
+        }
+    }
+
+    private func teardown() {
+        if let timeObserver, let player {
+            player.removeTimeObserver(timeObserver)
+        }
+        timeObserver = nil
+        player?.pause()
+    }
+
+    private func drag(in size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                guard tool == .zoom else { return }
+                let start = normalize(value.startLocation, in: size)
+                let current = normalize(value.location, in: size)
+                liveRect = CGRect(
+                    x: min(start.x, current.x),
+                    y: min(start.y, current.y),
+                    width: abs(current.x - start.x),
+                    height: abs(current.y - start.y)
+                )
+            }
+            .onEnded { value in
+                let end = normalize(value.location, in: size)
+                let start = normalize(value.startLocation, in: size)
+                let distance = hypot(end.x - start.x, end.y - start.y)
+                switch tool {
+                case .zoom:
+                    if let liveRect, liveRect.width > 0.04, liveRect.height > 0.04 {
+                        pushUndo()
+                        let mark = Markup(
+                            kind: .zoom,
+                            rect: liveRect,
+                            startTime: currentTime,
+                            visibleDuration: min(2, max(0.4, duration - currentTime)),
+                            zoomScale: 2
+                        )
+                        marks.append(mark)
+                        selectedID = mark.id
+                    }
+                case .select:
+                    if distance < 0.03 {
+                        let hit = marks.reversed().first { $0.isVisible(at: currentTime) && $0.contains(end) }
+                        if let hit, hit.kind == .text, hit.id == selectedID {
+                            beginEditing(hit)
+                        } else {
+                            selectedID = hit?.id
+                        }
+                    }
+                default:
+                    break
+                }
+                liveRect = nil
+            }
+    }
+
+    private func beginNewText() {
+        editingTextID = nil
+        textDraft = ""
+        textAnchor = CGPoint(x: 0.5, y: 0.42)
+        composingText = true
+        tool = .text
+    }
+
+    private func beginEditing(_ mark: Markup) {
+        editingTextID = mark.id
+        textDraft = mark.text
+        textColor = mark.color
+        textFont = mark.resolvedFont
+        textAlign = mark.resolvedAlignment
+        textFill = mark.resolvedBackground
+        textAnchor = CGPoint(x: mark.rect.midX, y: mark.rect.midY)
+        composingText = true
+        tool = .text
+    }
+
+    private func cancelText() {
+        composingText = false
+        editingTextID = nil
+        tool = .select
+    }
+
+    private func commitComposer() {
+        let trimmed = textDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let canvas = textStageSize.width > 1 ? textStageSize : CGSize(width: 390, height: 700)
+        pushUndo()
+        if trimmed.isEmpty {
+            if let editingTextID {
+                marks.removeAll { $0.id == editingTextID }
+                selectedID = nil
+            } else {
+                dropNoOpUndo()
+            }
+        } else {
+            let rect = TextMarkupDrawing.fittedRect(
+                text: trimmed,
+                color: textColor,
+                font: textFont,
+                alignment: textAlign,
+                background: textFill,
+                anchor: textAnchor,
+                canvasSize: canvas
+            )
+            if let editingTextID, let index = marks.firstIndex(where: { $0.id == editingTextID }) {
+                marks[index].text = trimmed
+                marks[index].color = textColor
+                marks[index].fontStyle = textFont.rawValue
+                marks[index].textAlignment = textAlign.rawValue
+                marks[index].textBackground = textFill.rawValue
+                marks[index].rect = rect
+                selectedID = editingTextID
+            } else {
+                var mark = Markup(
+                    kind: .text,
+                    rect: rect,
+                    text: trimmed,
+                    color: textColor,
+                    startTime: currentTime,
+                    visibleDuration: min(3, max(0.4, duration - currentTime))
+                )
+                mark.fontStyle = textFont.rawValue
+                mark.textAlignment = textAlign.rawValue
+                mark.textBackground = textFill.rawValue
+                marks.append(mark)
+                selectedID = mark.id
+            }
+        }
+        composingText = false
+        editingTextID = nil
+        tool = .select
+    }
+
+    private func export() async {
+        guard let entry = library.entry(id: entryID) else { return }
+        exporting = true
+        defer { exporting = false }
+        do {
+            let url = try await AnnotatedVideoExporter.export(sourceURL: entry.fileURL, marks: marks)
+            if url != entry.fileURL {
+                _ = library.addRecording(at: url, name: url.lastPathComponent)
+            }
+            dismiss()
+        } catch {
+            exportError = error.localizedDescription
+        }
+    }
+
+    private func pushUndo() {
+        let snapshot = AnnotationSnapshot(marks: marks, selectedID: selectedID)
+        guard undoStack.last != snapshot else { return }
+        undoStack.append(snapshot)
+        if undoStack.count > 50 {
+            undoStack.removeFirst()
+        }
+    }
+
+    private func dropNoOpUndo() {
+        guard let last = undoStack.last, last.marks == marks else { return }
+        undoStack.removeLast()
+    }
+
+    private func recordSliderEdit(_ editing: Bool) {
+        if editing {
+            pushUndo()
+        } else {
+            dropNoOpUndo()
+        }
+    }
+
+    private func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        marks = previous.marks
+        selectedID = previous.selectedID
+    }
+
+    private func startBinding(_ mark: Markup) -> Binding<Double> {
+        Binding(
+            get: { marks.first { $0.id == mark.id }?.startTime ?? 0 },
+            set: { newValue in
+                if let index = marks.firstIndex(where: { $0.id == mark.id }) {
+                    marks[index].startTime = newValue
+                }
+            }
+        )
+    }
+
+    private func durationBinding(_ mark: Markup) -> Binding<Double> {
+        Binding(
+            get: { marks.first { $0.id == mark.id }?.visibleDuration ?? 2 },
+            set: { newValue in
+                if let index = marks.firstIndex(where: { $0.id == mark.id }) {
+                    marks[index].visibleDuration = newValue
+                }
+            }
+        )
+    }
+
+    private func normalize(_ point: CGPoint, in size: CGSize) -> CGPoint {
+        CGPoint(
+            x: min(max(point.x / max(size.width, 1), 0), 1),
+            y: min(max(point.y / max(size.height, 1), 0), 1)
+        )
+    }
+
+    private func denormalize(_ rect: CGRect, in frame: CGRect) -> CGRect {
+        CGRect(
+            x: frame.minX + rect.origin.x * frame.width,
+            y: frame.minY + rect.origin.y * frame.height,
+            width: rect.width * frame.width,
+            height: rect.height * frame.height
+        )
+    }
+}
