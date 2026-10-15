@@ -60,6 +60,7 @@ struct VideoAnnotationView: View {
                             if let player {
                                 VideoPlayer(player: player)
                                     .scaleEffect(activeZoomScale, anchor: activeZoomAnchor)
+                                    .allowsHitTesting(false)
                             }
                             GeometryReader { proxy in
                                 Canvas { context, _ in
@@ -78,6 +79,7 @@ struct VideoAnnotationView: View {
                                         context.stroke(Path(denormalize(liveRect, in: frame)), with: .color(.white), lineWidth: 1.5)
                                     }
                                 }
+                                .contentShape(Rectangle())
                                 .gesture(drag(in: proxy.size))
                             }
                         }
@@ -155,14 +157,24 @@ struct VideoAnnotationView: View {
             }
             .tint(DesignTokens.Color.primaryBright)
             if let selected = selectedMark {
-                HStack {
-                    Text("Start")
-                    Slider(value: startBinding(selected), in: 0...max(duration, 0.1)) { editing in
-                        recordSliderEdit(editing)
+                VStack(spacing: 8) {
+                    HStack {
+                        Text("Start")
+                        Slider(value: startBinding(selected), in: 0...max(duration, 0.1)) { editing in
+                            recordSliderEdit(editing)
+                        }
+                        Text("Length")
+                        Slider(value: durationBinding(selected), in: 0.2...max(duration, 0.2)) { editing in
+                            recordSliderEdit(editing)
+                        }
                     }
-                    Text("Length")
-                    Slider(value: durationBinding(selected), in: 0.2...max(duration, 0.2)) { editing in
-                        recordSliderEdit(editing)
+                    if selected.kind == .zoom {
+                        HStack {
+                            Text("Zoom")
+                            Slider(value: zoomScaleBinding(selected), in: 1.25...4) { editing in
+                                recordSliderEdit(editing)
+                            }
+                        }
                     }
                 }
                 .font(DesignTokens.Typography.caption)
@@ -270,7 +282,7 @@ struct VideoAnnotationView: View {
                 let distance = hypot(end.x - start.x, end.y - start.y)
                 switch tool {
                 case .zoom:
-                    if let liveRect, liveRect.width > 0.04, liveRect.height > 0.04 {
+                    if let liveRect, liveRect.width > 0.02, liveRect.height > 0.02 {
                         pushUndo()
                         let mark = Markup(
                             kind: .zoom,
@@ -451,6 +463,17 @@ struct VideoAnnotationView: View {
             set: { newValue in
                 if let index = marks.firstIndex(where: { $0.id == mark.id }) {
                     marks[index].visibleDuration = newValue
+                }
+            }
+        )
+    }
+
+    private func zoomScaleBinding(_ mark: Markup) -> Binding<Double> {
+        Binding(
+            get: { Double(marks.first { $0.id == mark.id }?.zoomScale ?? 2) },
+            set: { newValue in
+                if let index = marks.firstIndex(where: { $0.id == mark.id }) {
+                    marks[index].zoomScale = CGFloat(newValue)
                 }
             }
         )

@@ -461,10 +461,10 @@ struct ScreenshotAnnotationView: View {
         }
     }
 
-    /// Selected sticker, or the sticker under the pinch. Nil keeps canvas zoom.
+    /// Sticker under the pinch midpoint. Nil keeps canvas zoom (selection alone must not steal pinch).
     private func stickerScaleTarget(at point: CGPoint) -> UUID? {
         guard tool == .select else { return nil }
-        if let selected = selectedMark, selected.kind == .emoji {
+        if let selected = selectedMark, selected.kind == .emoji, selected.contains(point) {
             return selected.id
         }
         return marks.reversed().first { $0.kind == .emoji && $0.contains(point) }?.id
@@ -886,6 +886,35 @@ private enum SpotlightHandle: CaseIterable {
     var movesMaxY: Bool { self == .bottomLeft || self == .bottom || self == .bottomRight }
 }
 
+/// Tracks active fingers so a second touch can cancel one-finger drawing before pinch/pan begin.
+private final class AnnotationGestureView: UIView {
+    var onActiveTouchCountChange: ((Int) -> Void)?
+    private(set) var activeTouchCount = 0
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        reportActiveTouches(in: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        reportActiveTouches(in: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        reportActiveTouches(in: event)
+    }
+
+    private func reportActiveTouches(in event: UIEvent?) {
+        let count = event?.touches(for: self)?.filter { $0.phase != .ended && $0.phase != .cancelled }.count
+            ?? event?.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count
+            ?? 0
+        activeTouchCount = count
+        onActiveTouchCountChange?(count)
+    }
+}
+
 /// Pinch zooms the canvas, or scales a sticker while Select is active. Two-finger pan moves the canvas. One-finger drags stay on the annotation tools.
 private struct AnnotationViewportGesture: UIViewRepresentable {
     @Binding var scale: CGFloat
@@ -898,10 +927,13 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
     var onDragEnded: (CGPoint, CGPoint) -> Void
     var onDragCancelled: () -> Void
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+    func makeUIView(context: Context) -> AnnotationGestureView {
+        let view = AnnotationGestureView()
         view.backgroundColor = .clear
         view.isMultipleTouchEnabled = true
+        view.onActiveTouchCountChange = { [weak coordinator = context.coordinator] count in
+            coordinator?.activeTouchCountDidChange(count)
+        }
         let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pinch(_:)))
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pan(_:)))
         pan.minimumNumberOfTouches = 2
@@ -910,6 +942,10 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         draw.minimumPressDuration = 0
         draw.allowableMovement = .greatestFiniteMagnitude
         draw.numberOfTouchesRequired = 1
+        // Keep touches flowing so a second finger can cancel draw and start pinch/pan.
+        pinch.cancelsTouchesInView = false
+        pan.cancelsTouchesInView = false
+        draw.cancelsTouchesInView = false
         pinch.delegate = context.coordinator
         pan.delegate = context.coordinator
         draw.delegate = context.coordinator
@@ -922,7 +958,7 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
+    func updateUIView(_ uiView: AnnotationGestureView, context: Context) {
         context.coordinator.scale = $scale
         context.coordinator.offset = $offset
         context.coordinator.canvasSize = canvasSize
@@ -932,6 +968,9 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         context.coordinator.onDragChanged = onDragChanged
         context.coordinator.onDragEnded = onDragEnded
         context.coordinator.onDragCancelled = onDragCancelled
+        uiView.onActiveTouchCountChange = { [weak coordinator = context.coordinator] count in
+            coordinator?.activeTouchCountDidChange(count)
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -956,6 +995,7 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         private var pinchContent: CGPoint = .zero
         private var dragStart: CGPoint = .zero
         private var scalingStickerID: UUID?
+        private var drawing = false
 
         init(scale: Binding<CGFloat>, offset: Binding<CGSize>) {
             self.scale = scale
@@ -963,8 +1003,27 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            guard let pinch, let pan else { return false }
-            return (gestureRecognizer === pinch && other === pan) || (gestureRecognizer === pan && other === pinch)
+            // Let pinch/pan start even if the one-finger draw recognizer already claimed the first touch.
+            true
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === draw {
+                let multiTouch = (pinch?.numberOfTouches ?? 0) >= 2
+                    || (pan?.numberOfTouches ?? 0) >= 2
+                    || (gestureRecognizer.view as? AnnotationGestureView)?.activeTouchCount ?? 0 >= 2
+                return !multiTouch && scalingStickerID == nil
+            }
+            if gestureRecognizer === pinch || gestureRecognizer === pan {
+                cancelDraw()
+            }
+            return true
+        }
+
+        func activeTouchCountDidChange(_ count: Int) {
+            if count >= 2 {
+                cancelDraw()
+            }
         }
 
         @objc func pinch(_ gesture: UIPinchGestureRecognizer) {
@@ -1025,26 +1084,40 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         }
 
         @objc func draw(_ gesture: UILongPressGestureRecognizer) {
+            if (gesture.view as? AnnotationGestureView)?.activeTouchCount ?? gesture.numberOfTouches >= 2 {
+                cancelDraw()
+                return
+            }
             let location = gesture.location(in: gesture.view)
             switch gesture.state {
             case .began:
+                drawing = true
                 dragStart = location
                 onDragChanged(dragStart, location)
             case .changed:
+                guard drawing else { return }
                 onDragChanged(dragStart, location)
             case .ended:
+                guard drawing else { return }
+                drawing = false
                 onDragEnded(dragStart, location)
             case .cancelled, .failed:
-                onDragCancelled()
+                if drawing {
+                    drawing = false
+                    onDragCancelled()
+                }
             default:
                 break
             }
         }
 
         private func cancelDraw() {
-            guard let draw, draw.state == .began || draw.state == .changed else { return }
-            draw.isEnabled = false
-            draw.isEnabled = true
+            guard drawing || draw?.state == .began || draw?.state == .changed else { return }
+            drawing = false
+            if let draw, draw.state == .began || draw.state == .changed {
+                draw.isEnabled = false
+                draw.isEnabled = true
+            }
             onDragCancelled()
         }
 
