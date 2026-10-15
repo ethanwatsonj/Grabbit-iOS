@@ -20,8 +20,8 @@ struct SettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxl) {
                     icloudSection
-                    autoOrganizeSection
                     photosSection
+                    autoOrganizeSection
                     designSection
                     librarySection
                 }
