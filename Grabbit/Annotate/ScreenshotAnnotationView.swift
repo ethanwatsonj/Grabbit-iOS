@@ -17,6 +17,8 @@ struct ScreenshotAnnotationView: View {
     @State private var tool: AnnotationTool = .select
     @State private var selectedID: UUID?
     @State private var liveRect: CGRect?
+    /// Crop region shown as a preview while the crop tool is active; applied when leaving the tool.
+    @State private var pendingCrop: CGRect?
     @State private var moveOrigin: CGRect?
     @State private var resizeHandle: SpotlightHandle?
     @State private var scaleOrigin: CGRect?
@@ -137,7 +139,7 @@ struct ScreenshotAnnotationView: View {
                                 Image(systemName: "arrow.uturn.backward")
                             }
                             .accessibilityLabel("Undo")
-                            .disabled(undoStack.isEmpty)
+                            .disabled(undoStack.isEmpty && pendingCrop == nil)
                             Button(action: redo) {
                                 Image(systemName: "arrow.uturn.forward")
                             }
@@ -161,7 +163,10 @@ struct ScreenshotAnnotationView: View {
             .onChange(of: marks.map(\.stickerURL)) { _, _ in
                 refreshStickerImages()
             }
-            .onChange(of: tool) { _, tool in
+            .onChange(of: tool) { previous, tool in
+                if previous == .crop, tool != .crop {
+                    commitPendingCropIfNeeded()
+                }
                 if tool == .emoji { SlackmojiCatalog.shared.loadIfNeeded() }
             }
             .sheet(isPresented: $showSlackmojiPicker) {
@@ -192,7 +197,9 @@ struct ScreenshotAnnotationView: View {
                         for mark in marks where mark.kind != .spotlight {
                             draw(mark, in: frame, context: &context, selected: mark.id == selectedID)
                         }
-                        if let liveRect, tool != .spotlight {
+                        if tool == .crop {
+                            drawCropPreview(in: frame, context: &context)
+                        } else if let liveRect, tool != .spotlight {
                             let rect = denormalize(liveRect, in: frame)
                             context.stroke(Path(rect), with: .color(.white), lineWidth: 1.5)
                         } else if (tool == .spotlight || tool == .select), let selected = selectedMark, selected.kind == .spotlight {
@@ -300,7 +307,7 @@ struct ScreenshotAnnotationView: View {
     }
 
     private var canRevert: Bool {
-        !marks.isEmpty || image !== originalImage
+        !marks.isEmpty || image !== originalImage || pendingCrop != nil
     }
 
     private func load() {
@@ -319,11 +326,14 @@ struct ScreenshotAnnotationView: View {
         image = originalImage
         marks.removeAll()
         selectedID = nil
+        pendingCrop = nil
+        liveRect = nil
         viewportScale = 1
         viewportOffset = .zero
     }
 
     private func saveAndClose() {
+        commitPendingCropIfNeeded()
         let snapshot = marks
         let base = image
         Task {
@@ -429,13 +439,8 @@ struct ScreenshotAnnotationView: View {
                 selectedID = mark.id
             }
         case .crop:
-            if let liveRect, liveRect.width > 0.05, liveRect.height > 0.05, let image {
-                pushUndo()
-                self.image = MarkupRenderer.cropped(image, to: liveRect)
-                marks.removeAll()
-                selectedID = nil
-                viewportScale = 1
-                viewportOffset = .zero
+            if let liveRect, liveRect.width > 0.05, liveRect.height > 0.05 {
+                pendingCrop = liveRect
             }
         case .emoji:
             if distance < 0.04 {
@@ -709,6 +714,11 @@ struct ScreenshotAnnotationView: View {
     }
 
     private func undo() {
+        if pendingCrop != nil, tool == .crop {
+            pendingCrop = nil
+            liveRect = nil
+            return
+        }
         guard let previous = undoStack.popLast() else { return }
         let current = AnnotationSnapshot(marks: marks, selectedID: selectedID, image: image)
         withAnimation(.spring(duration: 0.32, bounce: 0.12)) {
@@ -717,6 +727,8 @@ struct ScreenshotAnnotationView: View {
         marks = previous.marks
         selectedID = previous.selectedID
         image = previous.image
+        pendingCrop = nil
+        liveRect = nil
     }
 
     private func redo() {
@@ -725,6 +737,33 @@ struct ScreenshotAnnotationView: View {
         marks = next.marks
         selectedID = next.selectedID
         image = next.image
+        pendingCrop = nil
+        liveRect = nil
+    }
+
+    private func commitPendingCropIfNeeded() {
+        guard let pendingCrop, pendingCrop.width > 0.05, pendingCrop.height > 0.05, let image else {
+            self.pendingCrop = nil
+            return
+        }
+        pushUndo()
+        self.image = MarkupRenderer.cropped(image, to: pendingCrop)
+        marks.removeAll()
+        selectedID = nil
+        self.pendingCrop = nil
+        liveRect = nil
+        viewportScale = 1
+        viewportOffset = .zero
+    }
+
+    private func drawCropPreview(in frame: CGRect, context: inout GraphicsContext) {
+        guard let crop = liveRect ?? pendingCrop, crop.width > 0.01, crop.height > 0.01 else { return }
+        let rect = denormalize(crop, in: frame)
+        var outside = Path()
+        outside.addRect(frame)
+        outside.addRect(rect)
+        context.fill(outside, with: .color(.black.opacity(0.45)), style: FillStyle(eoFill: true, antialiased: true))
+        context.stroke(Path(rect), with: .color(.white), lineWidth: 1.5)
     }
 
     private func imageFrame(in size: CGSize) -> CGRect {
