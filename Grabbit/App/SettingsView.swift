@@ -19,8 +19,8 @@ struct SettingsView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.Spacing.xxl) {
-                    autoOrganizeSection
                     icloudSection
+                    autoOrganizeSection
                     photosSection
                     designSection
                     librarySection
