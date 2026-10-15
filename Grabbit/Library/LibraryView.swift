@@ -118,7 +118,7 @@ struct LibraryView: View {
             }
             captureList
         }
-            .background(DesignTokens.Color.background.ignoresSafeArea(edges: .top))
+            .background(DesignTokens.Color.background.ignoresSafeArea(edges: [.top, .bottom]))
             .toolbar(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if isSelecting, !selectedIDs.isEmpty {
