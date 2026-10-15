@@ -23,7 +23,6 @@ struct SettingsView: View {
                     photosSection
                     autoOrganizeSection
                     designSection
-                    librarySection
                 }
                 .padding(DesignTokens.Spacing.lg)
                 .frame(maxWidth: .infinity, alignment: .leading)
