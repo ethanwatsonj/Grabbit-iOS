@@ -118,7 +118,7 @@ struct LibraryView: View {
             }
             captureList
         }
-            .background(DesignTokens.Color.background.ignoresSafeArea(edges: .top))
+            .background(DesignTokens.Color.background.ignoresSafeArea(edges: [.top, .bottom]))
             .toolbar(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if isSelecting, !selectedIDs.isEmpty {
@@ -331,11 +331,16 @@ struct LibraryView: View {
     private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(DesignTokens.Typography.label)
+                .font(DesignTokens.Typography.font(size: 13, weight: selected ? .semibold : .medium))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .foregroundStyle(selected ? DesignTokens.Color.textOnPrimary : DesignTokens.Color.textPrimary)
-                .background(selected ? DesignTokens.Color.primary : DesignTokens.Color.surface, in: Capsule())
+                .foregroundStyle(DesignTokens.Color.textPrimary)
+                .background(
+                    selected
+                        ? DesignTokens.Color.textPrimary.opacity(0.08)
+                        : DesignTokens.Color.surface,
+                    in: Capsule()
+                )
         }
         .buttonStyle(.plain)
     }

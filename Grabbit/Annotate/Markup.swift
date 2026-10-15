@@ -156,11 +156,26 @@ enum MarkupRenderer {
             sticker.draw(in: aspectFit(sticker.size, in: rect))
             return
         }
-        let fontSize = max(28, rect.height * 0.8)
+        let fontSize = max(22, min(rect.width, rect.height) * 0.78)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
         let attributes: [NSAttributedString.Key: Any] = [
             .font: UIFont.systemFont(ofSize: fontSize),
+            .paragraphStyle: paragraph,
         ]
-        NSAttributedString(string: mark.text, attributes: attributes).draw(in: rect)
+        let attributed = NSAttributedString(string: mark.text, attributes: attributes)
+        let textSize = attributed.boundingRect(
+            with: CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            context: nil
+        ).integral.size
+        let drawRect = CGRect(
+            x: rect.midX - textSize.width / 2,
+            y: rect.midY - textSize.height / 2,
+            width: textSize.width,
+            height: textSize.height
+        )
+        attributed.draw(in: drawRect)
     }
 
     static func blurred(_ image: UIImage, radius: CGFloat) -> UIImage? {

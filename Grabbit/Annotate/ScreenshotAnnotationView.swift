@@ -17,6 +17,8 @@ struct ScreenshotAnnotationView: View {
     @State private var tool: AnnotationTool = .select
     @State private var selectedID: UUID?
     @State private var liveRect: CGRect?
+    /// Crop region shown as a preview while the crop tool is active; applied when leaving the tool.
+    @State private var pendingCrop: CGRect?
     @State private var moveOrigin: CGRect?
     @State private var resizeHandle: SpotlightHandle?
     @State private var scaleOrigin: CGRect?
@@ -137,14 +139,12 @@ struct ScreenshotAnnotationView: View {
                                 Image(systemName: "arrow.uturn.backward")
                             }
                             .accessibilityLabel("Undo")
-                            .disabled(undoStack.isEmpty)
-                            if !redoStack.isEmpty {
-                                Button(action: redo) {
-                                    Image(systemName: "arrow.uturn.forward")
-                                }
-                                .accessibilityLabel("Redo")
-                                .transition(.move(edge: .leading).combined(with: .opacity))
+                            .disabled(undoStack.isEmpty && pendingCrop == nil)
+                            Button(action: redo) {
+                                Image(systemName: "arrow.uturn.forward")
                             }
+                            .accessibilityLabel("Redo")
+                            .disabled(redoStack.isEmpty)
                             Menu {
                                 Button("Revert to Original", action: revertToOriginal)
                                     .disabled(!canRevert)
@@ -153,7 +153,6 @@ struct ScreenshotAnnotationView: View {
                             }
                             .accessibilityLabel("More")
                         }
-                        .animation(.spring(duration: 0.32, bounce: 0.12), value: redoStack.isEmpty)
                     }
                 }
             }
@@ -164,7 +163,10 @@ struct ScreenshotAnnotationView: View {
             .onChange(of: marks.map(\.stickerURL)) { _, _ in
                 refreshStickerImages()
             }
-            .onChange(of: tool) { _, tool in
+            .onChange(of: tool) { previous, tool in
+                if previous == .crop, tool != .crop {
+                    commitPendingCropIfNeeded()
+                }
                 if tool == .emoji { SlackmojiCatalog.shared.loadIfNeeded() }
             }
             .sheet(isPresented: $showSlackmojiPicker) {
@@ -195,7 +197,9 @@ struct ScreenshotAnnotationView: View {
                         for mark in marks where mark.kind != .spotlight {
                             draw(mark, in: frame, context: &context, selected: mark.id == selectedID)
                         }
-                        if let liveRect, tool != .spotlight {
+                        if tool == .crop {
+                            drawCropPreview(in: frame, context: &context)
+                        } else if let liveRect, tool != .spotlight {
                             let rect = denormalize(liveRect, in: frame)
                             context.stroke(Path(rect), with: .color(.white), lineWidth: 1.5)
                         } else if (tool == .spotlight || tool == .select), let selected = selectedMark, selected.kind == .spotlight {
@@ -303,7 +307,7 @@ struct ScreenshotAnnotationView: View {
     }
 
     private var canRevert: Bool {
-        !marks.isEmpty || image !== originalImage
+        !marks.isEmpty || image !== originalImage || pendingCrop != nil
     }
 
     private func load() {
@@ -322,11 +326,14 @@ struct ScreenshotAnnotationView: View {
         image = originalImage
         marks.removeAll()
         selectedID = nil
+        pendingCrop = nil
+        liveRect = nil
         viewportScale = 1
         viewportOffset = .zero
     }
 
     private func saveAndClose() {
+        commitPendingCropIfNeeded()
         let snapshot = marks
         let base = image
         Task {
@@ -432,19 +439,19 @@ struct ScreenshotAnnotationView: View {
                 selectedID = mark.id
             }
         case .crop:
-            if let liveRect, liveRect.width > 0.05, liveRect.height > 0.05, let image {
-                pushUndo()
-                self.image = MarkupRenderer.cropped(image, to: liveRect)
-                marks.removeAll()
-                selectedID = nil
-                viewportScale = 1
-                viewportOffset = .zero
+            if let liveRect, liveRect.width > 0.05, liveRect.height > 0.05 {
+                pendingCrop = liveRect
             }
         case .emoji:
             if distance < 0.04 {
                 pushUndo()
                 let side: CGFloat = 0.14
-                let rect = CGRect(x: end.x - side / 2, y: end.y - side / 2, width: side, height: side)
+                let rect = CGRect(
+                    x: min(max(end.x - side / 2, 0), 1 - side),
+                    y: min(max(end.y - side / 2, 0), 1 - side),
+                    width: side,
+                    height: side
+                )
                 let mark = Markup(kind: .emoji, rect: rect, text: emoji, stickerURL: stickerURL)
                 marks.append(mark)
                 selectedID = mark.id
@@ -464,12 +471,13 @@ struct ScreenshotAnnotationView: View {
         }
     }
 
-    /// Selected sticker, or the sticker under the pinch. Nil keeps canvas zoom.
+    /// Pinch on a sticker's white selection square (or the sticker itself) scales it. Nil keeps canvas zoom.
     private func stickerScaleTarget(at point: CGPoint) -> UUID? {
-        guard tool == .select else { return nil }
-        if let selected = selectedMark, selected.kind == .emoji {
+        if let selected = selectedMark, selected.kind == .emoji,
+           selected.rect.insetBy(dx: -0.04, dy: -0.04).contains(point) {
             return selected.id
         }
+        guard tool == .select || tool == .emoji else { return nil }
         return marks.reversed().first { $0.kind == .emoji && $0.contains(point) }?.id
     }
 
@@ -507,8 +515,8 @@ struct ScreenshotAnnotationView: View {
         let width = origin.width * applied
         let height = origin.height * applied
         return CGRect(
-            x: origin.midX - width / 2,
-            y: origin.midY - height / 2,
+            x: min(max(origin.midX - width / 2, 0), 1 - width),
+            y: min(max(origin.midY - height / 2, 0), 1 - height),
             width: width,
             height: height
         )
@@ -706,6 +714,11 @@ struct ScreenshotAnnotationView: View {
     }
 
     private func undo() {
+        if pendingCrop != nil, tool == .crop {
+            pendingCrop = nil
+            liveRect = nil
+            return
+        }
         guard let previous = undoStack.popLast() else { return }
         let current = AnnotationSnapshot(marks: marks, selectedID: selectedID, image: image)
         withAnimation(.spring(duration: 0.32, bounce: 0.12)) {
@@ -714,6 +727,8 @@ struct ScreenshotAnnotationView: View {
         marks = previous.marks
         selectedID = previous.selectedID
         image = previous.image
+        pendingCrop = nil
+        liveRect = nil
     }
 
     private func redo() {
@@ -722,6 +737,33 @@ struct ScreenshotAnnotationView: View {
         marks = next.marks
         selectedID = next.selectedID
         image = next.image
+        pendingCrop = nil
+        liveRect = nil
+    }
+
+    private func commitPendingCropIfNeeded() {
+        guard let pendingCrop, pendingCrop.width > 0.05, pendingCrop.height > 0.05, let image else {
+            self.pendingCrop = nil
+            return
+        }
+        pushUndo()
+        self.image = MarkupRenderer.cropped(image, to: pendingCrop)
+        marks.removeAll()
+        selectedID = nil
+        self.pendingCrop = nil
+        liveRect = nil
+        viewportScale = 1
+        viewportOffset = .zero
+    }
+
+    private func drawCropPreview(in frame: CGRect, context: inout GraphicsContext) {
+        guard let crop = liveRect ?? pendingCrop, crop.width > 0.01, crop.height > 0.01 else { return }
+        let rect = denormalize(crop, in: frame)
+        var outside = Path()
+        outside.addRect(frame)
+        outside.addRect(rect)
+        context.fill(outside, with: .color(.black.opacity(0.45)), style: FillStyle(eoFill: true, antialiased: true))
+        context.stroke(Path(rect), with: .color(.white), lineWidth: 1.5)
     }
 
     private func imageFrame(in size: CGSize) -> CGRect {
@@ -847,9 +889,12 @@ struct ScreenshotAnnotationView: View {
             if !mark.stickerURL.isEmpty, let sticker = loadedStickers[mark.stickerURL] {
                 context.draw(Image(uiImage: sticker), in: MarkupRenderer.aspectFit(sticker.size, in: rect))
             } else if mark.stickerURL.isEmpty {
+                // Draw centered at a point so glyph side-bearings aren't clipped by `draw(_:in:)`.
+                let fontSize = min(rect.width, rect.height) * 0.78
                 context.draw(
-                    Text(mark.text).font(.system(size: min(max(rect.height * 0.82, 28), 72))),
-                    in: rect
+                    Text(mark.text).font(.system(size: max(fontSize, 22))),
+                    at: CGPoint(x: rect.midX, y: rect.midY),
+                    anchor: .center
                 )
             }
             if selected {
@@ -889,6 +934,35 @@ private enum SpotlightHandle: CaseIterable {
     var movesMaxY: Bool { self == .bottomLeft || self == .bottom || self == .bottomRight }
 }
 
+/// Tracks active fingers so a second touch can cancel one-finger drawing before pinch/pan begin.
+private final class AnnotationGestureView: UIView {
+    var onActiveTouchCountChange: ((Int) -> Void)?
+    private(set) var activeTouchCount = 0
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        reportActiveTouches(in: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        reportActiveTouches(in: event)
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        reportActiveTouches(in: event)
+    }
+
+    private func reportActiveTouches(in event: UIEvent?) {
+        let count = event?.touches(for: self)?.filter { $0.phase != .ended && $0.phase != .cancelled }.count
+            ?? event?.allTouches?.filter { $0.phase != .ended && $0.phase != .cancelled }.count
+            ?? 0
+        activeTouchCount = count
+        onActiveTouchCountChange?(count)
+    }
+}
+
 /// Pinch zooms the canvas, or scales a sticker while Select is active. Two-finger pan moves the canvas. One-finger drags stay on the annotation tools.
 private struct AnnotationViewportGesture: UIViewRepresentable {
     @Binding var scale: CGFloat
@@ -901,10 +975,13 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
     var onDragEnded: (CGPoint, CGPoint) -> Void
     var onDragCancelled: () -> Void
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+    func makeUIView(context: Context) -> AnnotationGestureView {
+        let view = AnnotationGestureView()
         view.backgroundColor = .clear
         view.isMultipleTouchEnabled = true
+        view.onActiveTouchCountChange = { [weak coordinator = context.coordinator] count in
+            coordinator?.activeTouchCountDidChange(count)
+        }
         let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pinch(_:)))
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pan(_:)))
         pan.minimumNumberOfTouches = 2
@@ -913,6 +990,10 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         draw.minimumPressDuration = 0
         draw.allowableMovement = .greatestFiniteMagnitude
         draw.numberOfTouchesRequired = 1
+        // Keep touches flowing so a second finger can cancel draw and start pinch/pan.
+        pinch.cancelsTouchesInView = false
+        pan.cancelsTouchesInView = false
+        draw.cancelsTouchesInView = false
         pinch.delegate = context.coordinator
         pan.delegate = context.coordinator
         draw.delegate = context.coordinator
@@ -925,7 +1006,7 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
+    func updateUIView(_ uiView: AnnotationGestureView, context: Context) {
         context.coordinator.scale = $scale
         context.coordinator.offset = $offset
         context.coordinator.canvasSize = canvasSize
@@ -935,6 +1016,9 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         context.coordinator.onDragChanged = onDragChanged
         context.coordinator.onDragEnded = onDragEnded
         context.coordinator.onDragCancelled = onDragCancelled
+        uiView.onActiveTouchCountChange = { [weak coordinator = context.coordinator] count in
+            coordinator?.activeTouchCountDidChange(count)
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -959,6 +1043,7 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         private var pinchContent: CGPoint = .zero
         private var dragStart: CGPoint = .zero
         private var scalingStickerID: UUID?
+        private var drawing = false
 
         init(scale: Binding<CGFloat>, offset: Binding<CGSize>) {
             self.scale = scale
@@ -966,8 +1051,27 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            guard let pinch, let pan else { return false }
-            return (gestureRecognizer === pinch && other === pan) || (gestureRecognizer === pan && other === pinch)
+            // Let pinch/pan start even if the one-finger draw recognizer already claimed the first touch.
+            true
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer === draw {
+                let multiTouch = (pinch?.numberOfTouches ?? 0) >= 2
+                    || (pan?.numberOfTouches ?? 0) >= 2
+                    || (gestureRecognizer.view as? AnnotationGestureView)?.activeTouchCount ?? 0 >= 2
+                return !multiTouch && scalingStickerID == nil
+            }
+            if gestureRecognizer === pinch || gestureRecognizer === pan {
+                cancelDraw()
+            }
+            return true
+        }
+
+        func activeTouchCountDidChange(_ count: Int) {
+            if count >= 2 {
+                cancelDraw()
+            }
         }
 
         @objc func pinch(_ gesture: UIPinchGestureRecognizer) {
@@ -1028,26 +1132,40 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         }
 
         @objc func draw(_ gesture: UILongPressGestureRecognizer) {
+            if (gesture.view as? AnnotationGestureView)?.activeTouchCount ?? gesture.numberOfTouches >= 2 {
+                cancelDraw()
+                return
+            }
             let location = gesture.location(in: gesture.view)
             switch gesture.state {
             case .began:
+                drawing = true
                 dragStart = location
                 onDragChanged(dragStart, location)
             case .changed:
+                guard drawing else { return }
                 onDragChanged(dragStart, location)
             case .ended:
+                guard drawing else { return }
+                drawing = false
                 onDragEnded(dragStart, location)
             case .cancelled, .failed:
-                onDragCancelled()
+                if drawing {
+                    drawing = false
+                    onDragCancelled()
+                }
             default:
                 break
             }
         }
 
         private func cancelDraw() {
-            guard let draw, draw.state == .began || draw.state == .changed else { return }
-            draw.isEnabled = false
-            draw.isEnabled = true
+            guard drawing || draw?.state == .began || draw?.state == .changed else { return }
+            drawing = false
+            if let draw, draw.state == .began || draw.state == .changed {
+                draw.isEnabled = false
+                draw.isEnabled = true
+            }
             onDragCancelled()
         }
 
