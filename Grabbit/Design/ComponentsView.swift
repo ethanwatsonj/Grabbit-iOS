@@ -120,7 +120,7 @@ struct ComponentsView: View {
             sectionTitle("Top bar")
             GrabbitTopBar(title: "Grabbit") {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 17, weight: .regular))
                     .foregroundStyle(DesignTokens.Color.textPrimary)
                     .frame(width: 44, height: 44)
                     .accessibilityLabel("Settings")

@@ -91,6 +91,7 @@ struct VideoAnnotationView: View {
                         }
                         .padding(.horizontal, DesignTokens.Spacing.lg)
                         .padding(.bottom, DesignTokens.Spacing.lg)
+                        .modifier(IdentityDrawerClearance())
                     }
                 }
             }

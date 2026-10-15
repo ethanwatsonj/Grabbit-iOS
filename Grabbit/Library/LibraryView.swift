@@ -27,6 +27,7 @@ struct LibraryView: View {
     /// 0 hides every other card, then eases to 1 over the shrink.
     @State private var pairCompanionOpacity: Double = 1
     @State private var suppressCompanionMotion = false
+    @State private var pairRevealGeneration = 0
     @State private var scrolledID: UUID?
     @State private var showNewProject = false
     @State private var newProjectText = ""
@@ -77,10 +78,18 @@ struct LibraryView: View {
                     .scrollTargetLayout()
                     .padding(.horizontal, DesignTokens.Spacing.md)
                     .padding(.vertical, DesignTokens.Spacing.sm)
-                    .animation(.spring(response: 0.48, dampingFraction: 0.92), value: density)
+                    .animation(LibraryMotion.density, value: density)
                 }
-                .scrollPosition(id: $scrolledID, anchor: .top)
+                .scrollPosition(id: $scrolledID, anchor: .topLeading)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .transaction(value: isSelecting) { transaction in
+                    transaction.animation = nil
+                    transaction.disablesAnimations = true
+                }
                 .simultaneousGesture(pinchToChangeDensity)
+                .onChange(of: scrolledID) { _, _ in warmNearbyThumbnails() }
+                .onChange(of: density) { _, _ in warmNearbyThumbnails() }
+                .onAppear { warmNearbyThumbnails() }
                 .sensoryFeedback(.selection, trigger: density)
             }
         }
@@ -93,7 +102,7 @@ struct LibraryView: View {
                     showSettings = true
                 } label: {
                     Image(systemName: "gearshape")
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: 17, weight: .regular))
                         .foregroundStyle(DesignTokens.Color.textPrimary)
                         .frame(width: 44, height: 44)
                 }
@@ -309,7 +318,8 @@ struct LibraryView: View {
                 }
             }
             .padding(.horizontal, DesignTokens.Spacing.md)
-            .padding(.vertical, DesignTokens.Spacing.sm)
+            .padding(.top, DesignTokens.Spacing.xs)
+            .padding(.bottom, DesignTokens.Spacing.sm)
         }
         .overlay(alignment: .bottom) {
             Rectangle()
@@ -336,18 +346,28 @@ struct LibraryView: View {
                 guard !pinchStepped, let next = density.stepped(byMagnification: scale) else { return }
                 pinchStepped = true
                 if density == .single, next == .pair {
+                    pairRevealGeneration += 1
+                    let generation = pairRevealGeneration
                     pairRevealAnchor = scrolledID ?? visibleEntries.first?.id
-                    pairCompanionOpacity = 0
                     suppressCompanionMotion = true
+                    var hidden = Transaction()
+                    hidden.disablesAnimations = true
+                    withTransaction(hidden) {
+                        pairCompanionOpacity = 0
+                    }
                     Task { @MainActor in
                         await Task.yield()
-                        withAnimation(.easeIn(duration: 0.62)) {
+                        guard generation == pairRevealGeneration else { return }
+                        withAnimation(LibraryMotion.companionReveal) {
                             pairCompanionOpacity = 1
                         }
-                        try? await Task.sleep(for: .milliseconds(650))
+                        try? await Task.sleep(for: .milliseconds(LibraryMotion.companionHold))
+                        guard generation == pairRevealGeneration else { return }
                         suppressCompanionMotion = false
+                        pairRevealAnchor = nil
                     }
                 } else {
+                    pairRevealGeneration += 1
                     pairRevealAnchor = nil
                     pairCompanionOpacity = 1
                     suppressCompanionMotion = false
@@ -360,10 +380,7 @@ struct LibraryView: View {
     }
 
     private var navigationTitle: String {
-        if isSelecting {
-            return selectedIDs.isEmpty ? "Select" : "\(selectedIDs.count) Selected"
-        }
-        return projectFilter ?? "Grabbit"
+        projectFilter ?? "Grabbit"
     }
 
     private var selectedFileURLs: [URL] {
@@ -409,13 +426,10 @@ struct LibraryView: View {
         }
     }
 
-    @ViewBuilder
     private func captureCard(_ entry: LibraryEntry) -> some View {
-        if isSelecting {
-            captureButton(entry)
-        } else {
-            captureButton(entry)
-                .contextMenu {
+        captureButton(entry)
+            .contextMenu {
+                if !isSelecting {
                     Button("Auto Organize") { organizeSession = OrganizeSession(entryIDs: [entry.id]) }
                     Button("Rename") {
                         renameTarget = entry
@@ -434,7 +448,7 @@ struct LibraryView: View {
                         library.delete(id: entry.id)
                     }
                 }
-        }
+            }
     }
 
     private func captureButton(_ entry: LibraryEntry) -> some View {
@@ -482,15 +496,26 @@ struct LibraryView: View {
             .accessibilityLabel("Selected")
     }
 
+    /// Decodes the cards about to enter the two-column grid so the shrink does not stall on disk.
+    private func warmNearbyThumbnails() {
+        let entries = visibleEntries
+        guard !entries.isEmpty else { return }
+        let start = entries.firstIndex { $0.id == (scrolledID ?? entries.first?.id) } ?? 0
+        let lookahead = density == .single ? 10 : 16
+        let end = min(entries.count, start + lookahead)
+        let urls = entries[start..<end].compactMap(\.thumbnailURL)
+        ThumbnailCache.warm(urls)
+    }
+
     @ViewBuilder
     private func thumbnail(_ entry: LibraryEntry) -> some View {
-        let image = entry.thumbnailURL.flatMap { UIImage(contentsOfFile: $0.path) }
+        let image = entry.thumbnailURL.flatMap { ThumbnailCache.image(at: $0) }
         thumbnailFrame(image)
             .overlay {
                 if let image {
                     Image(uiImage: image)
                         .resizable()
-                        .interpolation(.high)
+                        .interpolation(.medium)
                         .scaledToFill()
                         .allowsHitTesting(false)
                 } else {
@@ -635,10 +660,46 @@ private struct PairCompanionFade: ViewModifier {
         content
             .opacity(fades ? opacity : 1)
             .scaleEffect(fades ? 0.94 + 0.06 * opacity : 1, anchor: .center)
-            .animation(
-                suppressLayout ? nil : .spring(response: 0.48, dampingFraction: 0.92),
-                value: density
-            )
+            .animation(suppressLayout ? nil : LibraryMotion.density, value: density)
+    }
+}
+
+private enum LibraryMotion {
+    /// Short, critically damped spring so the column change starts immediately and settles cleanly.
+    static let density = Animation.spring(response: 0.28, dampingFraction: 0.9)
+    /// Companions fade in with the shrink instead of trailing it.
+    static let companionReveal = Animation.easeOut(duration: 0.2)
+    static let companionHold: UInt64 = 340
+}
+
+private enum ThumbnailCache {
+    nonisolated(unsafe) private static let images: NSCache<NSURL, UIImage> = {
+        let cache = NSCache<NSURL, UIImage>()
+        cache.countLimit = 80
+        return cache
+    }()
+    nonisolated private static let queue = DispatchQueue(label: "grabbit.thumbnail-cache", qos: .userInitiated)
+
+    nonisolated static func image(at url: URL) -> UIImage? {
+        let key = url as NSURL
+        if let cached = images.object(forKey: key) { return cached }
+        guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+        images.setObject(image, forKey: key)
+        return image
+    }
+
+    nonisolated static func warm(_ urls: [URL]) {
+        let missing = urls.filter { images.object(forKey: $0 as NSURL) == nil }
+        guard !missing.isEmpty else { return }
+        queue.async {
+            for url in missing {
+                let key = url as NSURL
+                if images.object(forKey: key) != nil { continue }
+                if let image = UIImage(contentsOfFile: url.path)?.preparingForDisplay() {
+                    images.setObject(image, forKey: key)
+                }
+            }
+        }
     }
 }
 

@@ -122,8 +122,8 @@ struct SettingsView: View {
                             library.detachAttachedFolder()
                         }
                     } label: {
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 12, weight: .semibold))
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(DesignTokens.Color.textSecondary)
                             .frame(width: 32, height: 32)
                     }

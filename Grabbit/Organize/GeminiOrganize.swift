@@ -76,11 +76,11 @@ nonisolated enum GeminiOrganize {
                 "properties": [
                     "suggestedName": [
                         "type": "STRING",
-                        "description": "3–7 word filename from visible image content",
+                        "description": "3–7 word Title Case filename of what the image or video still is about. Not the folder name alone.",
                     ],
                     "suggestedProject": [
                         "type": "STRING",
-                        "description": "In-image product/brand/workspace when clear. People ONLY for real faces",
+                        "description": "An existing folder name only when the capture clearly belongs there. Otherwise empty. Never invent a folder.",
                     ],
                     "confidence": [
                         "type": "NUMBER",
@@ -132,49 +132,45 @@ nonisolated enum GeminiOrganize {
         var lines: [String] = [
             """
             You help organize screenshots and screen recordings.
-            Look at the attached image first. OCR below is only a secondary hint.
+            The attached JPEG is the image, or a still from a screen recording. Look at it first. OCR below is only a secondary hint.
             Return JSON only with suggestedName, suggestedProject, and confidence.
 
-            suggestedProject (when clear):
-            - Name the product, client, brand, codebase, or workspace identity visible IN THE IMAGE.
-            - If the image shows a clear product brand (large logo, CLI welcome, product name + version), that brand IS the project — even when the host app is a browser, IDE, camera roll, or another shell.
-            - Prefer the ACTIVE / selected browser or app tab (filled, underlined, or highlighted) when that tab names the pictured product. Ignore inactive sibling tabs.
-            - Example: tabs "Handwerkercenter" (active) and "Oslo Distr" (inactive) → suggestedProject = "Handwerkercenter".
-            - Match an existing project folder ONLY when it clearly names the same product/workspace as the image. If unsure, propose a NEW name from the image (e.g. Droid, Factory, LovableBot) or leave empty — never default to an unrelated existing folder (including "People").
-            - People project — ONLY when the image clearly shows real people: faces, portraits, video-call / meeting participants, or on-screen name overlays that identify a person. Suggest "People" (or a better existing people-related folder). Do NOT use People for product UIs, app directories, marketplaces, dashboards, code, company logos, or when the subject is a product/brand (e.g. LovableBot, Render, Linear). In those cases prefer the visible product/brand/workspace name from the image.
-            - Never use sidebar/nav chrome (Back, Home, Settings) or in-app view titles alone (Design, Parts, Requirements, Simulation) as the project.
-            - Never use host IDE chrome (Agents, Chat Session, New Chat, editor tabs) as the project when the pixels show a different product.
-
             suggestedName (filename, no extension):
-            - Imagine renaming this screenshot in Files after looking at it.
-            - Describe what is VISIBLE in the image (content / how-to / panel), not host chrome (Agents, New Chat Session, editor tabs) when that chrome is not the subject.
-            - Write a short descriptive name: product/workspace context plus the main panel, selection, or subject (about 3–7 words, Title Case).
-            - Real-person captures only: use the visible person name, scene, or call context (e.g. "Pam Ritzenthaler Video Call").
-            - Good: "Handwerk Center Parts", "CLI Droid How To", "LovableBot Workflow", "Pam Ritzenthaler Video Call".
-            - Bad: "Cursor Agents Chat Session", a single breadcrumb word like "Extension", lone view titles ("Design", "Parts"), inactive tabs, or the project name alone.
-            - MUST differ from suggestedProject when both are filled. Never copy only one OCR line.
+            - A short Title Case title of what the image or video still is about: the subject, scene, or on-screen content (about 3–7 words).
+            - Ignore window chrome (sidebar, tabs, Agents, New Chat) unless that chrome is the subject.
+            - Do not return the folder name by itself.
+            - Good: "Kitchen Island Material Board", "Invoice Approval Flow", "Pam Ritzenthaler Video Call".
+            - Bad: "Cursor Agents Chat Session", a single breadcrumb such as "Extension", lone view titles ("Design", "Parts"), or the folder name alone.
+            - Leave empty only when the capture is truly unusable (blank, pure chrome, no readable subject).
 
-            Example for a Handwerkercenter Parts screen:
+            suggestedProject:
+            - Copy one name from the existing folder list only when the capture clearly belongs there: the same product or workspace, or People only for a real person, face, or call.
+            - Otherwise return an empty string. Never invent a new folder. Never pick an unrelated folder just because it is listed.
+            - Do not use People for product UIs, directories, marketplaces, dashboards, code, or logos.
+            - Never use sidebar or nav chrome (Back, Home, Settings) or host IDE chrome (Agents, New Chat) as the project.
+
+            Example when "Handwerkercenter" is an existing folder and the still shows that product's parts screen:
             suggestedProject = "Handwerkercenter"
             suggestedName = "Handwerk Center Parts"
 
-            Example for a GitHub Apps / marketplace grid (Render, LovableBot, …):
-            suggestedProject = "LovableBot" (or the clearest product/brand in frame)
-            suggestedName = "LovableBot Workflow"
-            (NOT suggestedProject = "People")
+            Example when no existing folder matches a marketplace grid:
+            suggestedProject = ""
+            suggestedName = "LovableBot Marketplace Listing"
 
-            Example for a face / person name-overlay call capture:
+            Example when "People" is an existing folder and the still shows a real person on a call:
             suggestedProject = "People"
             suggestedName = "Pam Ritzenthaler Video Call"
 
-            Leave fields empty only when the capture is truly unusable (blank, pure chrome, no readable subject). Usable product screens should name the product/brand; real-person captures may use People. Never echo schema words.
+            Never echo schema words.
             """,
         ]
         if !existingProjects.isEmpty {
             lines.append(
-                "Existing project folders (optional — match ONLY if the same product/workspace as the image; never pick People just because it is listed — only for real faces/portraits/call participants; otherwise propose a new name or leave empty): " +
+                "Existing project folders (copy one only if the capture belongs there; People only for a real person, face, or call; otherwise leave the project empty): " +
                 existingProjects.prefix(40).joined(separator: ", ")
             )
+        } else {
+            lines.append("Existing project folders: (none — leave suggestedProject empty)")
         }
         if !ocrText.isEmpty {
             lines.append("OCR by vertical band (secondary — trust the image over this):\n" + String(ocrText.prefix(3_000)))

@@ -39,9 +39,11 @@ struct OrganizeSheet: View {
                 .padding(.vertical, DesignTokens.Spacing.md)
                 .padding(.bottom, pendingCount > 1 ? 72 : 0)
             }
-            .background(DesignTokens.Color.background)
+            .background(Color.white)
             .navigationTitle("Auto Organize")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(Color.white, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(action: { dismiss() }) {
@@ -59,19 +61,20 @@ struct OrganizeSheet: View {
             .animation(.easeInOut(duration: 0.22), value: pendingCount > 1)
             .task { await load() }
         }
+        .background(Color.white)
     }
 
     private var bulkBar: some View {
         HStack(spacing: DesignTokens.Spacing.sm) {
-            Button("Accept All") { acceptAll() }
-                .buttonStyle(GrabbitButtonStyle(prominent: true))
             Button("Dismiss All") { dismissAllSuggestions() }
-                .buttonStyle(GrabbitButtonStyle())
+                .buttonStyle(GrabbitButtonStyle(fillsWidth: true))
+            Button("Accept All") { acceptAll() }
+                .buttonStyle(GrabbitButtonStyle(prominent: true, fillsWidth: true))
         }
         .padding(.horizontal, DesignTokens.Spacing.md)
         .padding(.vertical, DesignTokens.Spacing.sm)
         .frame(maxWidth: .infinity)
-        .background(.ultraThinMaterial)
+        .background(Color.white)
     }
 
     private func organizeCard(draft: Binding<OrganizeDraft>) -> some View {
@@ -113,23 +116,11 @@ struct OrganizeSheet: View {
 
     private func suggestionRow(draft: Binding<OrganizeDraft>) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-            HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
-                projectCombo(draft: draft)
-
-                Text("/")
-                    .font(DesignTokens.Typography.font(size: 15))
-                    .foregroundStyle(DesignTokens.Color.textSecondary)
-                    .accessibilityHidden(true)
-            }
-
-            TextField("Filename", text: draft.name)
-                .font(DesignTokens.Typography.font(size: 16, weight: .medium))
-                .foregroundStyle(DesignTokens.Color.textPrimary)
-                .textInputAutocapitalization(.words)
-                .autocorrectionDisabled()
-                .padding(.horizontal, DesignTokens.Spacing.md)
-                .frame(height: 40)
-                .background(DesignTokens.Color.field, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous))
+            OrganizeIdentityFields(
+                project: draft.project,
+                name: draft.name,
+                options: library.projectNames
+            )
 
             HStack(spacing: DesignTokens.Spacing.sm) {
                 Text("Suggesting")
@@ -143,60 +134,6 @@ struct OrganizeSheet: View {
                     deny(draft.wrappedValue.id)
                 }
             }
-        }
-    }
-
-    /// Typed project name with a chevron list of existing folders — same combo as the Mac library.
-    private func projectCombo(draft: Binding<OrganizeDraft>) -> some View {
-        let options = library.projectNames.sorted {
-            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
-        }
-        return HStack(spacing: 0) {
-            Image(systemName: "folder.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(DesignTokens.Color.textSecondary)
-                .padding(.leading, DesignTokens.Spacing.md)
-                .accessibilityHidden(true)
-
-            TextField("None", text: draft.project)
-                .font(DesignTokens.Typography.font(size: 15, weight: .medium))
-                .foregroundStyle(DesignTokens.Color.textPrimary)
-                .textInputAutocapitalization(.words)
-                .autocorrectionDisabled()
-                .submitLabel(.done)
-                .padding(.leading, DesignTokens.Spacing.sm)
-                .padding(.trailing, DesignTokens.Spacing.xs)
-                .accessibilityLabel("Project")
-
-            Rectangle()
-                .fill(DesignTokens.Color.separator)
-                .frame(width: 1, height: 18)
-                .accessibilityHidden(true)
-
-            Menu {
-                Button("None") { draft.wrappedValue.project = "" }
-                if !options.isEmpty {
-                    Divider()
-                }
-                ForEach(options, id: \.self) { name in
-                    Button(name) { draft.wrappedValue.project = name }
-                }
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(DesignTokens.Color.textSecondary)
-                    .frame(width: 32, height: 36)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Choose project folder")
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: 36)
-        .background(DesignTokens.Color.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
-                .strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
         }
     }
 
@@ -315,6 +252,22 @@ struct OrganizeSheet: View {
         }
         drafts.removeAll { $0.id == id }
         if drafts.isEmpty { dismiss() }
+    }
+}
+
+private struct OrganizeIdentityFields: View {
+    @Binding var project: String
+    @Binding var name: String
+    var options: [String]
+    @FocusState private var nameFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
+            CaptureProjectField(project: $project, options: options) {
+                nameFocused = true
+            }
+            CaptureFileNameField(name: $name, focus: $nameFocused)
+        }
     }
 }
 

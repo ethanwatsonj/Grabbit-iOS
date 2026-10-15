@@ -25,8 +25,18 @@ nonisolated enum CaptureClassifier {
            !OrganizeNaming.cachedProjectConflictsWithOCR(
                productFolder: cached.suggestedProject ?? "",
                ocrText: ocr
+           ),
+           let snapped = OrganizeNaming.finalize(
+               proposedProject: cached.suggestedProject,
+               proposedName: cached.suggestedName,
+               ocrText: ocr,
+               existingProjects: existingProjects,
+               currentName: currentName,
+               siblingNames: siblingNames,
+               confidence: cached.confidence,
+               preferAIProposal: true
            ) {
-            return (cached, fingerprint)
+            return (snapped, fingerprint)
         }
 
         if preferCloud {
@@ -44,20 +54,22 @@ nonisolated enum CaptureClassifier {
             ) {
                 return (finalized, fingerprint)
             }
-        } else if let llm = await AppleFMOrganize.suggestRenameAndProject(
-            ocrText: ocr,
-            imageWidth: image.width,
-            imageHeight: image.height,
-            existingProjects: existingProjects
-        ), let finalized = finalize(
-            llm,
-            ocrText: ocr,
-            existingProjects: existingProjects,
-            currentName: currentName,
-            siblingNames: siblingNames,
-            preferAIProposal: true
-        ) {
-            return (finalized, fingerprint)
+        } else if AppleFMOrganize.isAvailable {
+            if let llm = await AppleFMOrganize.suggestRenameAndProject(
+                image: image,
+                ocrText: ocr,
+                existingProjects: existingProjects
+            ), let finalized = finalize(
+                llm,
+                ocrText: ocr,
+                existingProjects: existingProjects,
+                currentName: currentName,
+                siblingNames: siblingNames,
+                preferAIProposal: true
+            ) {
+                return (finalized, fingerprint)
+            }
+            return nil
         }
 
         if let rules = OrganizeNaming.finalize(

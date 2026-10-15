@@ -2,9 +2,8 @@
 //  OrganizeNaming.swift
 //  Grabbit
 //
-//  Project and filename reconciliation copied from the Mac Auto Organize path:
-//  keep a strong model proposal, match an existing folder only when it is the
-//  same product, and reject filenames that merely echo the project.
+//  Project and filename reconciliation for Auto Organize: keep a descriptive
+//  filename, and fill the project only when it matches an existing folder.
 //
 
 import Foundation
@@ -25,7 +24,7 @@ nonisolated enum OrganizeNaming {
             proposedName: proposedName,
             ocrText: ocrText
         )
-        let sceneSubject = extractScenePhrase(from: ocrText)
+        let sceneSubject = preferAIProposal ? nil : extractScenePhrase(from: ocrText)
         let contentSubject = preferAIProposal ? nil : extractHeading(from: ocrText)
         let candidates = preferAIProposal
             ? (resolvedProject.flatMap { sanitized($0) }.map { [$0] } ?? [])
@@ -303,7 +302,7 @@ nonisolated enum OrganizeNaming {
         if let bestExisting, bestExisting.score >= projectMatchThreshold {
             return bestExisting.name
         }
-        return ordered.first
+        return nil
     }
 
     private static func bestExistingProjectMatch(
