@@ -21,6 +21,7 @@ nonisolated struct LibraryEntry: Identifiable, Equatable, Sendable {
     var customName: String?
     var tags: [CaptureTag]
     var photoAssetID: String?
+    var originalRelativePath: String?
 
     nonisolated enum Kind: String, Codable, Sendable {
         case screenshot
@@ -45,6 +46,11 @@ nonisolated struct LibraryEntry: Identifiable, Equatable, Sendable {
     var thumbnailURL: URL? {
         guard let thumbnailRelativePath else { return nil }
         return AppGroupInbox.capturesRoot.appendingPathComponent(thumbnailRelativePath)
+    }
+
+    var originalURL: URL? {
+        guard let originalRelativePath else { return nil }
+        return AppGroupInbox.capturesRoot.appendingPathComponent(originalRelativePath)
     }
 }
 
@@ -76,6 +82,7 @@ final class LibraryStore: ObservableObject {
         var customName: String?
         var tags: [CaptureTag]
         var photoAssetID: String?
+        var originalPath: String?
 
         init(entry: LibraryEntry) {
             id = entry.id
@@ -86,6 +93,7 @@ final class LibraryStore: ObservableObject {
             customName = entry.customName
             tags = entry.tags
             photoAssetID = entry.photoAssetID
+            originalPath = entry.originalRelativePath
         }
 
         init(from decoder: Decoder) throws {
@@ -98,6 +106,7 @@ final class LibraryStore: ObservableObject {
             customName = try container.decodeIfPresent(String.self, forKey: .customName)
             tags = try container.decodeIfPresent([LossyCaptureTag].self, forKey: .tags)?.compactMap(\.tag) ?? []
             photoAssetID = try container.decodeIfPresent(String.self, forKey: .photoAssetID)
+            originalPath = try container.decodeIfPresent(String.self, forKey: .originalPath)
         }
 
         func encode(to encoder: Encoder) throws {
@@ -110,10 +119,11 @@ final class LibraryStore: ObservableObject {
             try container.encodeIfPresent(customName, forKey: .customName)
             try container.encode(tags, forKey: .tags)
             try container.encodeIfPresent(photoAssetID, forKey: .photoAssetID)
+            try container.encodeIfPresent(originalPath, forKey: .originalPath)
         }
 
         private enum CodingKeys: String, CodingKey {
-            case id, createdAt, kind, path, thumbnailPath, customName, tags, photoAssetID
+            case id, createdAt, kind, path, thumbnailPath, customName, tags, photoAssetID, originalPath
         }
     }
 
@@ -469,6 +479,9 @@ final class LibraryStore: ObservableObject {
         if let thumbnailPath = item.thumbnailPath {
             try? FileManager.default.removeItem(at: root.appendingPathComponent(thumbnailPath))
         }
+        if let originalPath = item.originalPath {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent(originalPath))
+        }
         persist()
         publish()
     }
@@ -539,8 +552,19 @@ final class LibraryStore: ObservableObject {
     func replaceScreenshot(id: UUID, with image: UIImage) -> Bool {
         guard let index = stored.firstIndex(where: { $0.id == id }) else { return false }
         guard stored[index].kind == .screenshot, let data = Self.normalizedPNG(image) else { return false }
-        let url = AppGroupInbox.capturesRoot.appendingPathComponent(stored[index].path)
+        let root = AppGroupInbox.capturesRoot
+        let url = root.appendingPathComponent(stored[index].path)
         do {
+            if stored[index].originalPath == nil {
+                let directory = root.appendingPathComponent("Originals", isDirectory: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let destination = directory.appendingPathComponent("\(stored[index].id.uuidString).png")
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    try FileManager.default.removeItem(at: destination)
+                }
+                try FileManager.default.copyItem(at: url, to: destination)
+                stored[index].originalPath = Self.relativePath(of: destination)
+            }
             try data.write(to: url, options: .atomic)
             stored[index].thumbnailPath = Self.writeThumbnail(for: url, id: stored[index].id)
             persist()
@@ -631,7 +655,8 @@ final class LibraryStore: ObservableObject {
             thumbnailRelativePath: thumb,
             customName: url.deletingPathExtension().lastPathComponent,
             tags: projectTag(for: url),
-            photoAssetID: photoAssetID
+            photoAssetID: photoAssetID,
+            originalRelativePath: nil
         )
         stored.insert(StoredCapture(entry: entry), at: 0)
         if Self.isVideo(url) {
@@ -717,7 +742,7 @@ final class LibraryStore: ObservableObject {
         let root = AppGroupInbox.capturesRoot.standardizedFileURL
         guard parent != root else { return [] }
         let name = CaptureTag.normalizeName(parent.lastPathComponent)
-        guard !name.isEmpty, name != "Inbox", name != "Thumbnails" else { return [] }
+        guard !name.isEmpty, name != "Inbox", name != "Thumbnails", name != "Originals" else { return [] }
         return [CaptureTag(kind: .project, name: name)]
     }
 
@@ -732,7 +757,7 @@ final class LibraryStore: ObservableObject {
         let known = Set(stored.map(\.path))
         var found: [URL] = []
         for case let url as URL in enumerator {
-            if url.path.contains("/Inbox/") || url.path.contains("/Thumbnails/") { continue }
+            if url.path.contains("/Inbox/") || url.path.contains("/Thumbnails/") || url.path.contains("/Originals/") { continue }
             let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
             if isDirectory == true { continue }
             let ext = url.pathExtension.lowercased()
@@ -782,7 +807,8 @@ final class LibraryStore: ObservableObject {
                 thumbnailRelativePath: item.thumbnailPath,
                 customName: item.customName,
                 tags: CaptureTag.sorted(item.tags),
-                photoAssetID: item.photoAssetID
+                photoAssetID: item.photoAssetID,
+                originalRelativePath: item.originalPath
             )
         }
     }

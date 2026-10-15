@@ -83,7 +83,7 @@ struct OrganizeSheet: View {
                     text: draft.wrappedValue.pathLabel,
                     isShimmering: phase == .loading,
                     font: DesignTokens.Typography.font(size: 15),
-                    idleColor: showsSuggestion ? DesignTokens.Color.textTertiary : DesignTokens.Color.textPrimary,
+                    idleColor: showsSuggestion ? DesignTokens.Color.textSecondary : DesignTokens.Color.textPrimary,
                     voiceOverLabel: "\(draft.wrappedValue.pathLabel), auto-organizing"
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -118,7 +118,7 @@ struct OrganizeSheet: View {
 
                 Text("/")
                     .font(DesignTokens.Typography.font(size: 15))
-                    .foregroundStyle(DesignTokens.Color.textTertiary)
+                    .foregroundStyle(DesignTokens.Color.textSecondary)
                     .accessibilityHidden(true)
             }
 

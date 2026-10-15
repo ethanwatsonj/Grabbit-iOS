@@ -46,7 +46,6 @@ struct ComponentsView: View {
             swatch("Color.surface", DesignTokens.Color.surface)
             swatch("Color.textPrimary", DesignTokens.Color.textPrimary)
             swatch("Color.textSecondary", DesignTokens.Color.textSecondary)
-            swatch("Color.textTertiary", DesignTokens.Color.textTertiary)
             swatch("Color.primary", DesignTokens.Color.primary)
             swatch("Color.primaryBright", DesignTokens.Color.primaryBright)
             swatch("Color.textOnPrimary", DesignTokens.Color.textOnPrimary)
@@ -191,7 +190,7 @@ struct ComponentsView: View {
                                 .foregroundStyle(DesignTokens.Color.textSecondary)
                             Text(hex(value))
                                 .font(DesignTokens.Typography.caption)
-                                .foregroundStyle(DesignTokens.Color.textTertiary)
+                                .foregroundStyle(DesignTokens.Color.textSecondary)
                         }
                     }
                 }
@@ -250,7 +249,7 @@ struct ComponentsView: View {
                 .foregroundStyle(DesignTokens.Color.textSecondary)
             Text("\(Int(value))")
                 .font(DesignTokens.Typography.caption)
-                .foregroundStyle(DesignTokens.Color.textTertiary)
+                .foregroundStyle(DesignTokens.Color.textSecondary)
         }
     }
 

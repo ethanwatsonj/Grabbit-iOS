@@ -16,7 +16,7 @@ struct VideoAnnotationView: View {
     @State private var duration: Double = 1
     @State private var currentTime: Double = 0
     @State private var marks: [Markup] = []
-    @State private var tool: AnnotationTool = .zoom
+    @State private var tool: AnnotationTool = .select
     @State private var selectedID: UUID?
     @State private var liveRect: CGRect?
     @State private var composingText = false
@@ -26,12 +26,13 @@ struct VideoAnnotationView: View {
     @State private var textFont: TextFontStyle = .classic
     @State private var textAlign: TextAlignmentStyle = .center
     @State private var textFill: TextBackgroundStyle = .none
-    @State private var textAnchor = CGPoint(x: 0.5, y: 0.42)
+    @State private var textAnchor = CGPoint(x: 0.5, y: 0.5)
     @State private var textStageSize: CGSize = .zero
     @State private var exporting = false
     @State private var exportError: String?
     @State private var timeObserver: Any?
     @State private var undoStack: [AnnotationSnapshot] = []
+    @State private var redoStack: [AnnotationSnapshot] = []
     @State private var showIdentityDrawer = false
 
     var body: some View {
@@ -185,14 +186,27 @@ struct VideoAnnotationView: View {
                 }
             }
         ) {
-            Button(action: undo) {
-                Image(systemName: "arrow.uturn.backward")
-                    .foregroundStyle(DesignTokens.Color.textPrimary)
-                    .frame(width: 44, height: 44)
+            HStack(spacing: 0) {
+                Button(action: undo) {
+                    Image(systemName: "arrow.uturn.backward")
+                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Undo")
+                .disabled(undoStack.isEmpty)
+                if !redoStack.isEmpty {
+                    Button(action: redo) {
+                        Image(systemName: "arrow.uturn.forward")
+                            .foregroundStyle(DesignTokens.Color.textPrimary)
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Redo")
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Undo")
-            .disabled(undoStack.isEmpty)
+            .animation(.spring(duration: 0.32, bounce: 0.12), value: redoStack.isEmpty)
         }
     }
 
@@ -287,7 +301,7 @@ struct VideoAnnotationView: View {
     private func beginNewText() {
         editingTextID = nil
         textDraft = ""
-        textAnchor = CGPoint(x: 0.5, y: 0.42)
+        textAnchor = CGPoint(x: 0.5, y: 0.5)
         composingText = true
         tool = .text
     }
@@ -382,6 +396,11 @@ struct VideoAnnotationView: View {
         if undoStack.count > 50 {
             undoStack.removeFirst()
         }
+        if !redoStack.isEmpty {
+            withAnimation(.spring(duration: 0.32, bounce: 0.12)) {
+                redoStack.removeAll()
+            }
+        }
     }
 
     private func dropNoOpUndo() {
@@ -399,8 +418,20 @@ struct VideoAnnotationView: View {
 
     private func undo() {
         guard let previous = undoStack.popLast() else { return }
+        let current = AnnotationSnapshot(marks: marks, selectedID: selectedID)
+        withAnimation(.spring(duration: 0.32, bounce: 0.12)) {
+            redoStack.append(current)
+        }
         marks = previous.marks
         selectedID = previous.selectedID
+    }
+
+    private func redo() {
+        guard let next = redoStack.popLast() else { return }
+        let current = AnnotationSnapshot(marks: marks, selectedID: selectedID)
+        undoStack.append(current)
+        marks = next.marks
+        selectedID = next.selectedID
     }
 
     private func startBinding(_ mark: Markup) -> Binding<Double> {

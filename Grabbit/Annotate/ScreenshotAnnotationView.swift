@@ -12,11 +12,13 @@ struct ScreenshotAnnotationView: View {
     let entryID: UUID
 
     @State private var image: UIImage?
+    @State private var originalImage: UIImage?
     @State private var marks: [Markup] = []
-    @State private var tool: AnnotationTool = .spotlight
+    @State private var tool: AnnotationTool = .select
     @State private var selectedID: UUID?
     @State private var liveRect: CGRect?
     @State private var moveOrigin: CGRect?
+    @State private var resizeHandle: SpotlightHandle?
     @State private var scaleOrigin: CGRect?
     @State private var emoji = "😀"
     @State private var stickerURL = ""
@@ -29,12 +31,19 @@ struct ScreenshotAnnotationView: View {
     @State private var textFont: TextFontStyle = .classic
     @State private var textAlign: TextAlignmentStyle = .center
     @State private var textFill: TextBackgroundStyle = .none
-    @State private var textAnchor = CGPoint(x: 0.5, y: 0.42)
+    @State private var textAnchor = CGPoint(x: 0.5, y: 0.5)
     @State private var textStageSize: CGSize = .zero
     @State private var undoStack: [AnnotationSnapshot] = []
+    @State private var redoStack: [AnnotationSnapshot] = []
     @State private var showIdentityDrawer = false
     @State private var viewportScale: CGFloat = 1
     @State private var viewportOffset: CGSize = .zero
+    @State private var showSpotlightSettings = false
+    @State private var spotlightDim: CGFloat = SpotlightMetrics.dimDefault
+    @State private var spotlightBlur: CGFloat = SpotlightMetrics.blurDefault
+    @State private var spotlightSettingsBaseline: AnnotationSnapshot?
+    @State private var spotlightBlurCache = SpotlightBlurCache()
+    @State private var spotlightButtonFrame: CGRect = .zero
 
     private let emojis = ["😀", "👍", "❤️", "🔥", "✅", "👀", "⭐️", "💡"]
 
@@ -68,11 +77,30 @@ struct ScreenshotAnnotationView: View {
                                     emojiStrip
                                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                                 }
+                                if showSpotlightSettings {
+                                    SpotlightSettingsPanel(
+                                        dimOpacity: Binding(
+                                            get: { spotlightDim },
+                                            set: { spotlightDim = $0; applySpotlightMetrics() }
+                                        ),
+                                        blurRadius: Binding(
+                                            get: { spotlightBlur },
+                                            set: { spotlightBlur = $0; applySpotlightMetrics() }
+                                        ),
+                                        affectsAll: marks.filter { $0.kind == .spotlight }.count > 1
+                                    )
+                                    .padding(.leading, spotlightPanelLeading)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                }
                                 annotationTools
                             }
                             .padding(.horizontal, DesignTokens.Spacing.lg)
                             .padding(.bottom, DesignTokens.Spacing.lg)
                         }
+                    }
+                    .coordinateSpace(name: "annotationStage")
+                    .onPreferenceChange(GrabbitToolFrameKey.self) { frames in
+                        spotlightButtonFrame = frames[AnnotationTool.spotlight.rawValue] ?? .zero
                     }
                 }
             }
@@ -99,16 +127,33 @@ struct ScreenshotAnnotationView: View {
                         }
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) {
+                ToolbarItemGroup(placement: .confirmationAction) {
                     if composingText {
                         Button("Done") { commitComposer() }
                             .fontWeight(.semibold)
                     } else {
-                        Button(action: undo) {
-                            Image(systemName: "arrow.uturn.backward")
+                        HStack(spacing: 8) {
+                            Button(action: undo) {
+                                Image(systemName: "arrow.uturn.backward")
+                            }
+                            .accessibilityLabel("Undo")
+                            .disabled(undoStack.isEmpty)
+                            if !redoStack.isEmpty {
+                                Button(action: redo) {
+                                    Image(systemName: "arrow.uturn.forward")
+                                }
+                                .accessibilityLabel("Redo")
+                                .transition(.move(edge: .leading).combined(with: .opacity))
+                            }
+                            Menu {
+                                Button("Revert to Original", action: revertToOriginal)
+                                    .disabled(!canRevert)
+                            } label: {
+                                Image(systemName: "ellipsis")
+                            }
+                            .accessibilityLabel("More")
                         }
-                        .accessibilityLabel("Undo")
-                        .disabled(undoStack.isEmpty)
+                        .animation(.spring(duration: 0.32, bounce: 0.12), value: redoStack.isEmpty)
                     }
                 }
             }
@@ -146,12 +191,15 @@ struct ScreenshotAnnotationView: View {
                             .frame(width: proxy.size.width, height: proxy.size.height)
                     }
                     Canvas { context, _ in
-                        for mark in marks {
+                        drawSpotlightSuppression(in: frame, context: &context)
+                        for mark in marks where mark.kind != .spotlight {
                             draw(mark, in: frame, context: &context, selected: mark.id == selectedID)
                         }
-                        if let liveRect {
+                        if let liveRect, tool != .spotlight {
                             let rect = denormalize(liveRect, in: frame)
                             context.stroke(Path(rect), with: .color(.white), lineWidth: 1.5)
+                        } else if (tool == .spotlight || tool == .select), let selected = selectedMark, selected.kind == .spotlight {
+                            drawSpotlightHandles(around: denormalize(selected.rect, in: frame), context: &context)
                         }
                     }
                 }
@@ -221,24 +269,61 @@ struct ScreenshotAnnotationView: View {
     private var annotationTools: some View {
         GrabbitToolRail(
             items: AnnotationTool.screenshotTools.map { GrabbitToolItem($0) },
-            selectedID: tool.rawValue
-        ) { id in
-            guard let item = AnnotationTool(rawValue: id) else { return }
-            if item == .text {
-                beginNewText()
-            } else {
-                tool = item
-            }
-        }
+            selectedID: tool.rawValue,
+            onSelect: { id in
+                guard let item = AnnotationTool(rawValue: id) else { return }
+                if item == .spotlight, showSpotlightSettings, tool == .spotlight {
+                    dismissSpotlightSettings()
+                    return
+                }
+                if item != .spotlight {
+                    dismissSpotlightSettings()
+                }
+                if item == .text {
+                    beginNewText()
+                } else {
+                    tool = item
+                }
+            },
+            onLongPress: { id in
+                guard id == AnnotationTool.spotlight.rawValue else { return }
+                presentSpotlightSettings()
+            },
+            longPressID: AnnotationTool.spotlight.rawValue
+        )
+    }
+
+    private var spotlightPanelLeading: CGFloat {
+        let raw = spotlightButtonFrame.midX - DesignTokens.Spacing.lg - 120
+        return max(8 - DesignTokens.Spacing.lg, raw)
     }
 
     private var selectedMark: Markup? {
         marks.first { $0.id == selectedID }
     }
 
+    private var canRevert: Bool {
+        !marks.isEmpty || image !== originalImage
+    }
+
     private func load() {
         guard let entry = library.entry(id: entryID) else { return }
         image = UIImage(contentsOfFile: entry.fileURL.path)
+        if let originalURL = entry.originalURL {
+            originalImage = UIImage(contentsOfFile: originalURL.path) ?? image
+        } else {
+            originalImage = image
+        }
+    }
+
+    private func revertToOriginal() {
+        guard let originalImage, canRevert else { return }
+        pushUndo()
+        image = originalImage
+        marks.removeAll()
+        selectedID = nil
+        viewportScale = 1
+        viewportOffset = .zero
     }
 
     private func saveAndClose() {
@@ -290,21 +375,35 @@ struct ScreenshotAnnotationView: View {
     }
 
     private func handleDragChanged(start: CGPoint, current: CGPoint, frame: CGRect, canvasSize: CGSize) {
+        if showSpotlightSettings { dismissSpotlightSettings() }
         guard frame.width > 1, frame.height > 1 else { return }
-        let start = normalize(contentPoint(start, in: canvasSize), in: frame)
-        let current = normalize(contentPoint(current, in: canvasSize), in: frame)
+        let contentStart = contentPoint(start, in: canvasSize)
+        let contentCurrent = contentPoint(current, in: canvasSize)
+        let start = normalize(contentStart, in: frame)
+        let current = normalize(contentCurrent, in: frame)
         switch tool {
-        case .spotlight, .crop:
+        case .spotlight:
+            if moveOrigin != nil || beginSpotlightEditIfNeeded(at: contentStart, frame: frame) {
+                applySpotlightEdit(from: start, to: current)
+            } else {
+                liveRect = rect(from: start, to: current)
+            }
+        case .crop:
             liveRect = rect(from: start, to: current)
         case .select:
-            if moveOrigin == nil, let selected = selectedMark, selected.contains(start) {
-                pushUndo()
-                moveOrigin = selected.rect
+            if moveOrigin == nil {
+                let editingSpotlight = beginSpotlightEditIfNeeded(at: contentStart, frame: frame)
+                if !editingSpotlight, let selected = selectedMark, selected.contains(start) {
+                    pushUndo()
+                    moveOrigin = selected.rect
+                }
             }
             if let origin = moveOrigin, let selectedID, let index = marks.firstIndex(where: { $0.id == selectedID }) {
-                let dx = current.x - start.x
-                let dy = current.y - start.y
-                marks[index].rect = origin.offsetBy(dx: dx, dy: dy)
+                if marks[index].kind == .spotlight {
+                    applySpotlightEdit(from: start, to: current)
+                } else {
+                    marks[index].rect = origin.offsetBy(dx: current.x - start.x, dy: current.y - start.y)
+                }
             }
         default:
             break
@@ -312,9 +411,11 @@ struct ScreenshotAnnotationView: View {
     }
 
     private func handleDragEnded(start: CGPoint, end: CGPoint, frame: CGRect, canvasSize: CGSize) {
+        let editedSpotlight = moveOrigin != nil
         defer {
             liveRect = nil
             moveOrigin = nil
+            resizeHandle = nil
         }
         guard frame.width > 1 else { return }
         let start = normalize(contentPoint(start, in: canvasSize), in: frame)
@@ -322,9 +423,11 @@ struct ScreenshotAnnotationView: View {
         let distance = hypot(end.x - start.x, end.y - start.y)
         switch tool {
         case .spotlight:
-            if let liveRect, liveRect.width > 0.02, liveRect.height > 0.02 {
+            if editedSpotlight {
+                dropNoOpUndo()
+            } else if let liveRect, liveRect.width > 0.02, liveRect.height > 0.02 {
                 pushUndo()
-                let mark = Markup(kind: .spotlight, rect: liveRect, blur: false)
+                let mark = Markup(kind: .spotlight, rect: liveRect, dimOpacity: spotlightDim, blurRadius: spotlightBlur)
                 marks.append(mark)
                 selectedID = mark.id
             }
@@ -418,7 +521,91 @@ struct ScreenshotAnnotationView: View {
             marks[index].rect = origin
         }
         moveOrigin = nil
+        resizeHandle = nil
         dropNoOpUndo()
+    }
+
+    /// Starts a move or resize when the finger lands on the selected spotlight. Returns false when this drag should draw a new one.
+    private func beginSpotlightEditIfNeeded(at point: CGPoint, frame: CGRect) -> Bool {
+        guard moveOrigin == nil, let selected = selectedMark, selected.kind == .spotlight else { return false }
+        let edit: SpotlightHandle?
+        if let handle = spotlightHandle(at: point, rect: selected.rect, frame: frame) {
+            edit = handle
+        } else if selected.contains(normalize(point, in: frame)) {
+            edit = nil
+        } else {
+            return false
+        }
+        pushUndo()
+        moveOrigin = selected.rect
+        resizeHandle = edit
+        return true
+    }
+
+    private func applySpotlightEdit(from start: CGPoint, to current: CGPoint) {
+        guard let origin = moveOrigin, let selectedID, let index = marks.firstIndex(where: { $0.id == selectedID }) else { return }
+        let delta = CGSize(width: current.x - start.x, height: current.y - start.y)
+        if let resizeHandle {
+            marks[index].rect = resizedSpotlight(origin, handle: resizeHandle, by: delta)
+        } else {
+            marks[index].rect = origin.offsetBy(dx: delta.width, dy: delta.height)
+        }
+    }
+
+    private func spotlightHandle(at point: CGPoint, rect: CGRect, frame: CGRect) -> SpotlightHandle? {
+        let display = denormalize(rect, in: frame)
+        let radius = SpotlightHandle.hitRadius / max(viewportScale, 0.25)
+        let inner = display.insetBy(
+            dx: min(radius, display.width * 0.34),
+            dy: min(radius, display.height * 0.34)
+        )
+        if inner.width > 12, inner.height > 12, inner.contains(point) {
+            return nil
+        }
+        var best: (SpotlightHandle, CGFloat)?
+        for handle in SpotlightHandle.allCases {
+            let center = handle.point(on: display)
+            let distance = hypot(point.x - center.x, point.y - center.y)
+            guard distance <= radius else { continue }
+            if best == nil || distance < best!.1 {
+                best = (handle, distance)
+            }
+        }
+        return best?.0
+    }
+
+    private func resizedSpotlight(_ origin: CGRect, handle: SpotlightHandle, by delta: CGSize) -> CGRect {
+        let minimum: CGFloat = 0.035
+        var minX = origin.minX
+        var minY = origin.minY
+        var maxX = origin.maxX
+        var maxY = origin.maxY
+        if handle.movesMinX {
+            minX = min(max(0, origin.minX + delta.width), max(0, origin.maxX - minimum))
+        }
+        if handle.movesMaxX {
+            maxX = max(min(1, origin.maxX + delta.width), min(1, origin.minX + minimum))
+        }
+        if handle.movesMinY {
+            minY = min(max(0, origin.minY + delta.height), max(0, origin.maxY - minimum))
+        }
+        if handle.movesMaxY {
+            maxY = max(min(1, origin.maxY + delta.height), min(1, origin.minY + minimum))
+        }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    private func drawSpotlightHandles(around rect: CGRect, context: inout GraphicsContext) {
+        let radius = SpotlightHandle.displayRadius / max(viewportScale, 0.25)
+        context.drawLayer { layer in
+            layer.addFilter(.shadow(color: .black.opacity(0.28), radius: 1.5 / max(viewportScale, 0.25), x: 0, y: 0.5 / max(viewportScale, 0.25)))
+            for handle in SpotlightHandle.allCases {
+                let center = handle.point(on: rect)
+                let dot = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+                layer.fill(Path(ellipseIn: dot), with: .color(.white))
+                layer.stroke(Path(ellipseIn: dot), with: .color(.black.opacity(0.22)), lineWidth: 1 / max(viewportScale, 0.25))
+            }
+        }
     }
 
     private func contentPoint(_ point: CGPoint, in size: CGSize) -> CGPoint {
@@ -433,7 +620,7 @@ struct ScreenshotAnnotationView: View {
     private func beginNewText() {
         editingTextID = nil
         textDraft = ""
-        textAnchor = CGPoint(x: 0.5, y: 0.42)
+        textAnchor = CGPoint(x: 0.5, y: 0.5)
         composingText = true
         tool = .text
     }
@@ -506,6 +693,11 @@ struct ScreenshotAnnotationView: View {
         if undoStack.count > 50 {
             undoStack.removeFirst()
         }
+        if !redoStack.isEmpty {
+            withAnimation(.spring(duration: 0.32, bounce: 0.12)) {
+                redoStack.removeAll()
+            }
+        }
     }
 
     private func dropNoOpUndo() {
@@ -515,9 +707,21 @@ struct ScreenshotAnnotationView: View {
 
     private func undo() {
         guard let previous = undoStack.popLast() else { return }
+        let current = AnnotationSnapshot(marks: marks, selectedID: selectedID, image: image)
+        withAnimation(.spring(duration: 0.32, bounce: 0.12)) {
+            redoStack.append(current)
+        }
         marks = previous.marks
         selectedID = previous.selectedID
         image = previous.image
+    }
+
+    private func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(AnnotationSnapshot(marks: marks, selectedID: selectedID, image: image))
+        marks = next.marks
+        selectedID = next.selectedID
+        image = next.image
     }
 
     private func imageFrame(in size: CGSize) -> CGRect {
@@ -546,6 +750,78 @@ struct ScreenshotAnnotationView: View {
         )
     }
 
+    private func presentSpotlightSettings() {
+        tool = .spotlight
+        let spots = marks.filter { $0.kind == .spotlight }
+        if selectedMark?.kind != .spotlight, spots.count == 1 {
+            selectedID = spots[0].id
+        }
+        if let selected = marks.first(where: { $0.id == selectedID && $0.kind == .spotlight }) {
+            spotlightDim = selected.dimOpacity
+            spotlightBlur = selected.blurRadius
+        } else if let spot = spots.last {
+            spotlightDim = spot.dimOpacity
+            spotlightBlur = spot.blurRadius
+        }
+        spotlightSettingsBaseline = AnnotationSnapshot(marks: marks, selectedID: selectedID, image: image)
+        showSpotlightSettings = true
+    }
+
+    private func dismissSpotlightSettings() {
+        guard showSpotlightSettings else { return }
+        showSpotlightSettings = false
+        guard let baseline = spotlightSettingsBaseline else { return }
+        spotlightSettingsBaseline = nil
+        guard baseline.marks != marks else { return }
+        undoStack.append(baseline)
+        if undoStack.count > 50 { undoStack.removeFirst() }
+        if !redoStack.isEmpty {
+            withAnimation(.spring(duration: 0.32, bounce: 0.12)) {
+                redoStack.removeAll()
+            }
+        }
+    }
+
+    /// Darkness and blur are one effect for the whole image. With more than one spotlight, a change updates every one.
+    private func applySpotlightMetrics() {
+        let spotlightIDs = marks.filter { $0.kind == .spotlight }.map(\.id)
+        guard !spotlightIDs.isEmpty else { return }
+        let affectsAll = spotlightIDs.count > 1
+        guard affectsAll || spotlightIDs.contains(where: { $0 == selectedID }) else { return }
+        for index in marks.indices where marks[index].kind == .spotlight {
+            if affectsAll || marks[index].id == selectedID {
+                marks[index].dimOpacity = spotlightDim
+                marks[index].blurRadius = spotlightBlur
+            }
+        }
+    }
+
+    private func drawSpotlightSuppression(in frame: CGRect, context: inout GraphicsContext) {
+        var spots = marks.filter { $0.kind == .spotlight && $0.rect.width > 0.01 && $0.rect.height > 0.01 }
+        if tool == .spotlight, let liveRect, liveRect.width > 0.01, liveRect.height > 0.01 {
+            spots.append(Markup(kind: .spotlight, rect: liveRect, dimOpacity: spotlightDim, blurRadius: spotlightBlur))
+        }
+        guard !spots.isEmpty else { return }
+        let dim = spots.map(\.dimOpacity).max() ?? 0
+        let blur = spots.map(\.blurRadius).max() ?? 0
+        guard dim > 0 || blur > 0 else { return }
+
+        var outside = Path()
+        outside.addRect(frame)
+        for spot in spots {
+            outside.addRect(denormalize(spot.rect, in: frame))
+        }
+        context.drawLayer { layer in
+            layer.clip(to: outside, style: FillStyle(eoFill: true, antialiased: true))
+            if blur > 0, let image, let blurred = spotlightBlurCache.image(for: image, radius: blur) {
+                layer.draw(Image(uiImage: blurred), in: frame)
+            }
+            if dim > 0 {
+                layer.fill(Path(frame), with: .color(.black.opacity(dim)))
+            }
+        }
+    }
+
     private func rect(from start: CGPoint, to end: CGPoint) -> CGRect {
         CGRect(
             x: min(start.x, end.x),
@@ -559,11 +835,7 @@ struct ScreenshotAnnotationView: View {
         let rect = denormalize(mark.rect, in: frame)
         switch mark.kind {
         case .spotlight:
-            var path = Path()
-            path.addRect(frame)
-            path.addRect(rect)
-            context.fill(path, with: .color(.black.opacity(0.45)), style: FillStyle(eoFill: true))
-            context.stroke(Path(rect), with: .color(.white), lineWidth: selected ? 2.5 : 1.5)
+            break
         case .text:
             if let rendered = TextMarkupDrawing.image(for: mark, displaySize: rect.size, canvasHeight: frame.height) {
                 context.draw(Image(uiImage: rendered), in: rect)
@@ -587,6 +859,34 @@ struct ScreenshotAnnotationView: View {
             break
         }
     }
+}
+
+private enum SpotlightHandle: CaseIterable {
+    case topLeft, top, topRight
+    case left, right
+    case bottomLeft, bottom, bottomRight
+
+    /// Finger target, in screen points. Divided by the canvas zoom so it stays the same size on screen.
+    static let hitRadius: CGFloat = 28
+    static let displayRadius: CGFloat = 6.5
+
+    func point(on rect: CGRect) -> CGPoint {
+        switch self {
+        case .topLeft: CGPoint(x: rect.minX, y: rect.minY)
+        case .top: CGPoint(x: rect.midX, y: rect.minY)
+        case .topRight: CGPoint(x: rect.maxX, y: rect.minY)
+        case .left: CGPoint(x: rect.minX, y: rect.midY)
+        case .right: CGPoint(x: rect.maxX, y: rect.midY)
+        case .bottomLeft: CGPoint(x: rect.minX, y: rect.maxY)
+        case .bottom: CGPoint(x: rect.midX, y: rect.maxY)
+        case .bottomRight: CGPoint(x: rect.maxX, y: rect.maxY)
+        }
+    }
+
+    var movesMinX: Bool { self == .topLeft || self == .left || self == .bottomLeft }
+    var movesMaxX: Bool { self == .topRight || self == .right || self == .bottomRight }
+    var movesMinY: Bool { self == .topLeft || self == .top || self == .topRight }
+    var movesMaxY: Bool { self == .bottomLeft || self == .bottom || self == .bottomRight }
 }
 
 /// Pinch zooms the canvas, or scales a sticker while Select is active. Two-finger pan moves the canvas. One-finger drags stay on the annotation tools.
@@ -805,5 +1105,23 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
                 height: axis(minEdge: frame.minY, length: frame.height, viewLength: view.height, mid: center.y, proposed: proposed.height)
             )
         }
+    }
+}
+
+private final class SpotlightBlurCache {
+    private var source: UIImage?
+    private var radius: CGFloat = -1
+    private var rendered: UIImage?
+
+    func image(for source: UIImage, radius: CGFloat) -> UIImage? {
+        guard radius > 0 else { return nil }
+        if self.source === source, self.radius == radius, let rendered {
+            return rendered
+        }
+        let image = MarkupRenderer.blurred(source, radius: radius)
+        self.source = source
+        self.radius = radius
+        rendered = image
+        return image
     }
 }

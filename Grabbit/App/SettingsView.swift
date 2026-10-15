@@ -63,7 +63,7 @@ struct SettingsView: View {
                             if apiKey.isEmpty {
                                 Text("Gemini API key")
                                     .font(DesignTokens.Typography.font(size: 16, weight: .regular))
-                                    .foregroundStyle(DesignTokens.Color.textTertiary)
+                                    .foregroundStyle(DesignTokens.Color.textSecondary)
                                     .padding(.horizontal, DesignTokens.Spacing.md)
                                     .allowsHitTesting(false)
                                     .accessibilityHidden(true)

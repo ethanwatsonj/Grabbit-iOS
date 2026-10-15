@@ -12,6 +12,13 @@ struct TextStageSizeKey: PreferenceKey {
     }
 }
 
+private struct TextControlsHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 struct TextComposer<Backdrop: View>: View {
     @Binding var text: String
     @Binding var color: UInt32
@@ -26,6 +33,9 @@ struct TextComposer<Backdrop: View>: View {
     @FocusState private var focused: Bool
     @State private var keyboardOverlap: CGFloat = 0
     @State private var bottomSafeInset: CGFloat = 0
+    @State private var controlsHeight: CGFloat = 0
+    /// While editing, show the text in the visible area without changing where it is placed.
+    @State private var previewingPlacement = true
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -72,7 +82,7 @@ struct TextComposer<Backdrop: View>: View {
                 backdrop()
                     .frame(width: geo.size.width, height: geo.size.height)
                 Color.black.opacity(0.28)
-                textField(in: frame)
+                textField(in: frame, stageSize: geo.size)
             }
             .coordinateSpace(name: "textStage")
             .preference(key: TextStageSizeKey.self, value: frame.size)
@@ -134,10 +144,15 @@ struct TextComposer<Backdrop: View>: View {
         .padding(.horizontal, 16)
         .padding(.top, 12)
         .padding(.bottom, 10)
-        .background(DesignTokens.Color.surface)
+        .background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: TextControlsHeightKey.self, value: proxy.size.height)
+            }
+        }
+        .onPreferenceChange(TextControlsHeightKey.self) { controlsHeight = $0 }
     }
 
-    private func textField(in frame: CGRect) -> some View {
+    private func textField(in frame: CGRect, stageSize: CGSize) -> some View {
         let ink = Color(hex: TextMarkupDrawing.foregroundHex(color: color, background: backgroundStyle))
         let horizontalPad: CGFloat = backgroundStyle == .none ? 8 : 16
         let verticalPad: CGFloat = backgroundStyle == .none ? 4 : 8
@@ -155,12 +170,24 @@ struct TextComposer<Backdrop: View>: View {
         .padding(.horizontal, horizontalPad)
         .padding(.vertical, verticalPad)
 
+        let shown = displayAnchor(in: frame, stageSize: stageSize)
         return field
             .background { textBackdrop }
             .shadow(color: backgroundStyle == .none ? outline : .clear, radius: 1.5, y: 0)
             .frame(width: max(frame.width * 0.86, 40))
-            .position(x: frame.minX + anchor.x * frame.width, y: frame.minY + anchor.y * frame.height)
+            .position(x: frame.minX + shown.x * frame.width, y: frame.minY + shown.y * frame.height)
+            .animation(previewingPlacement ? .easeOut(duration: 0.25) : nil, value: keyboardOverlap)
+            .animation(previewingPlacement ? .easeOut(duration: 0.25) : nil, value: controlsHeight)
             .highPriorityGesture(drag(in: frame))
+    }
+
+    /// Vertical center of the area above the keyboard and settings, in normalized content coordinates.
+    private func displayAnchor(in frame: CGRect, stageSize: CGSize) -> CGPoint {
+        guard previewingPlacement, frame.height > 1 else { return anchor }
+        let bottomInset = controlsHeight + max(0, keyboardOverlap - bottomSafeInset)
+        let visibleCenterY = max(1, stageSize.height - bottomInset) / 2
+        let normalizedY = (visibleCenterY - frame.minY) / frame.height
+        return CGPoint(x: anchor.x, y: min(max(normalizedY, 0.08), 0.92))
     }
 
     @ViewBuilder
@@ -179,6 +206,7 @@ struct TextComposer<Backdrop: View>: View {
         DragGesture(minimumDistance: 8, coordinateSpace: .named("textStage"))
             .onChanged { value in
                 guard frame.width > 1, frame.height > 1 else { return }
+                previewingPlacement = false
                 let x = (value.location.x - frame.minX) / frame.width
                 let y = (value.location.y - frame.minY) / frame.height
                 anchor = CGPoint(x: min(max(x, 0.08), 0.92), y: min(max(y, 0.08), 0.92))

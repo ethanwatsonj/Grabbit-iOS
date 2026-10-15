@@ -13,7 +13,7 @@ nonisolated enum AnnotationTool: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    static let screenshotTools: [AnnotationTool] = [.select, .spotlight, .crop, .text, .emoji]
+    static let screenshotTools: [AnnotationTool] = [.crop, .spotlight, .emoji, .text, .select]
     static let videoTools: [AnnotationTool] = [.select, .zoom, .text]
 
     var symbol: String {
@@ -61,7 +61,10 @@ struct Markup: Identifiable, Equatable {
     var fontStyle: String = TextFontStyle.classic.rawValue
     var textAlignment: String = TextAlignmentStyle.center.rawValue
     var textBackground: String = TextBackgroundStyle.none.rawValue
-    var blur: Bool = false
+    /// Darkness of the area outside the spotlight. Shared across every spotlight on the image.
+    var dimOpacity: CGFloat = SpotlightMetrics.dimDefault
+    /// Gaussian blur, in image points, of the area outside the spotlight.
+    var blurRadius: CGFloat = SpotlightMetrics.blurDefault
     var startTime: Double = 0
     var visibleDuration: Double = 2
     var zoomScale: CGFloat = 2
@@ -75,6 +78,26 @@ struct Markup: Identifiable, Equatable {
     }
 }
 
+enum SpotlightMetrics {
+    static let dimNotches: [CGFloat] = [0, 0.05, 0.15, 0.30, 0.60]
+    static let blurNotches: [CGFloat] = [0, 1, 2, 5, 10]
+    static let dimDefault: CGFloat = 0.30
+    static let blurDefault: CGFloat = 5
+
+    static func dimIndex(for value: CGFloat) -> Int {
+        notchIndex(for: value, in: dimNotches, fallback: 3)
+    }
+
+    static func blurIndex(for value: CGFloat) -> Int {
+        notchIndex(for: value, in: blurNotches, fallback: 3)
+    }
+
+    private static func notchIndex(for value: CGFloat, in notches: [CGFloat], fallback: Int) -> Int {
+        let match = notches.enumerated().min { abs($0.element - value) < abs($1.element - value) }
+        return match?.offset ?? fallback
+    }
+}
+
 enum MarkupRenderer {
     static func flatten(image: UIImage, marks: [Markup], stickerImages: [String: UIImage] = [:]) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
@@ -83,28 +106,9 @@ enum MarkupRenderer {
         let renderer = UIGraphicsImageRenderer(size: image.size, format: format)
         return renderer.image { context in
             let canvas = CGRect(origin: .zero, size: image.size)
+            image.draw(in: canvas)
             let spots = marks.filter { $0.kind == .spotlight && $0.rect.width > 0.01 && $0.rect.height > 0.01 }
-            let base: UIImage
-            if spots.contains(where: \.blur), let blurred = blurred(image) {
-                base = blurred
-            } else {
-                base = image
-            }
-            base.draw(in: canvas)
-            if !spots.isEmpty {
-                context.cgContext.setFillColor(UIColor.black.withAlphaComponent(0.45).cgColor)
-                context.cgContext.fill(canvas)
-                for spot in spots {
-                    let hole = pixelRect(spot.rect, in: image.size)
-                    context.cgContext.saveGState()
-                    context.cgContext.clip(to: hole)
-                    image.draw(in: canvas)
-                    context.cgContext.restoreGState()
-                    context.cgContext.setStrokeColor(UIColor.white.withAlphaComponent(0.9).cgColor)
-                    context.cgContext.setLineWidth(2)
-                    context.cgContext.stroke(hole)
-                }
-            }
+            drawSpotlightSuppression(spots, image: image, in: canvas, context: context.cgContext)
             for mark in marks where mark.kind == .text || mark.kind == .emoji {
                 drawLabel(mark, in: image.size, stickerImages: stickerImages, context: context.cgContext)
             }
@@ -159,16 +163,38 @@ enum MarkupRenderer {
         NSAttributedString(string: mark.text, attributes: attributes).draw(in: rect)
     }
 
-    private static func blurred(_ image: UIImage) -> UIImage? {
-        guard let ci = CIImage(image: image) else { return nil }
+    static func blurred(_ image: UIImage, radius: CGFloat) -> UIImage? {
+        guard radius > 0, let ci = CIImage(image: image) else { return nil }
         guard let filter = CIFilter(name: "CIGaussianBlur") else { return nil }
-        filter.setValue(ci, forKey: kCIInputImageKey)
-        filter.setValue(18, forKey: kCIInputRadiusKey)
+        filter.setValue(ci.clampedToExtent(), forKey: kCIInputImageKey)
+        filter.setValue(radius * image.scale, forKey: kCIInputRadiusKey)
         guard let output = filter.outputImage else { return nil }
-        let context = CIContext()
         let cropped = output.cropped(to: ci.extent)
-        guard let cg = context.createCGImage(cropped, from: ci.extent) else { return nil }
+        guard let cg = ciContext.createCGImage(cropped, from: ci.extent) else { return nil }
         return UIImage(cgImage: cg, scale: image.scale, orientation: image.imageOrientation)
+    }
+
+    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+
+    private static func drawSpotlightSuppression(_ spots: [Markup], image: UIImage, in canvas: CGRect, context: CGContext) {
+        guard !spots.isEmpty else { return }
+        let dim = spots.map(\.dimOpacity).max() ?? 0
+        let blur = spots.map(\.blurRadius).max() ?? 0
+        guard dim > 0 || blur > 0 else { return }
+        context.saveGState()
+        context.addRect(canvas)
+        for spot in spots {
+            context.addRect(pixelRect(spot.rect, in: image.size))
+        }
+        context.clip(using: .evenOdd)
+        if blur > 0, let blurred = blurred(image, radius: blur) {
+            blurred.draw(in: canvas)
+        }
+        if dim > 0 {
+            context.setFillColor(UIColor.black.withAlphaComponent(dim).cgColor)
+            context.fill(canvas)
+        }
+        context.restoreGState()
     }
 }
 

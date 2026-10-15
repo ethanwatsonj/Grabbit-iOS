@@ -48,7 +48,7 @@ struct SlackmojiPicker: View {
     private var searchField: some View {
         HStack(spacing: DesignTokens.Spacing.sm) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(DesignTokens.Color.textTertiary)
+                .foregroundStyle(DesignTokens.Color.textSecondary)
             TextField("Search", text: $query)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()

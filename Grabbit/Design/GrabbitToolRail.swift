@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 nonisolated struct GrabbitToolItem: Identifiable, Equatable, Sendable {
     var id: String
@@ -21,21 +22,37 @@ nonisolated struct GrabbitToolItem: Identifiable, Equatable, Sendable {
     }
 }
 
+struct GrabbitToolFrameKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { $1 })
+    }
+}
+
 struct GrabbitToolRail<Trailing: View>: View {
     var items: [GrabbitToolItem]
     var selectedID: String?
     var onSelect: (String) -> Void
+    var onLongPress: ((String) -> Void)?
+    /// Tool that opens its options on press-and-hold. Other tools stay tap-only.
+    var longPressID: String?
     private var trailing: Trailing
+    @State private var consumedLongPressID: String?
 
     init(
         items: [GrabbitToolItem],
         selectedID: String?,
         onSelect: @escaping (String) -> Void,
+        onLongPress: ((String) -> Void)? = nil,
+        longPressID: String? = nil,
         @ViewBuilder trailing: () -> Trailing
     ) {
         self.items = items
         self.selectedID = selectedID
         self.onSelect = onSelect
+        self.onLongPress = onLongPress
+        self.longPressID = longPressID
         self.trailing = trailing()
     }
 
@@ -44,6 +61,10 @@ struct GrabbitToolRail<Trailing: View>: View {
             ForEach(items) { item in
                 let selected = item.id == selectedID
                 Button {
+                    if consumedLongPressID == item.id {
+                        consumedLongPressID = nil
+                        return
+                    }
                     onSelect(item.id)
                 } label: {
                     VStack(spacing: 2) {
@@ -61,6 +82,22 @@ struct GrabbitToolRail<Trailing: View>: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(selected ? .isSelected : [])
+                .background {
+                    GeometryReader { geo in
+                        Color.clear.preference(
+                            key: GrabbitToolFrameKey.self,
+                            value: [item.id: geo.frame(in: .named("annotationStage"))]
+                        )
+                    }
+                }
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.4).onEnded { _ in
+                        guard item.id == longPressID else { return }
+                        consumedLongPressID = item.id
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        onLongPress?(item.id)
+                    }
+                )
             }
             trailing
         }
@@ -78,8 +115,21 @@ struct GrabbitToolRail<Trailing: View>: View {
 }
 
 extension GrabbitToolRail where Trailing == EmptyView {
-    init(items: [GrabbitToolItem], selectedID: String?, onSelect: @escaping (String) -> Void) {
-        self.init(items: items, selectedID: selectedID, onSelect: onSelect, trailing: { EmptyView() })
+    init(
+        items: [GrabbitToolItem],
+        selectedID: String?,
+        onSelect: @escaping (String) -> Void,
+        onLongPress: ((String) -> Void)? = nil,
+        longPressID: String? = nil
+    ) {
+        self.init(
+            items: items,
+            selectedID: selectedID,
+            onSelect: onSelect,
+            onLongPress: onLongPress,
+            longPressID: longPressID,
+            trailing: { EmptyView() }
+        )
     }
 }
 

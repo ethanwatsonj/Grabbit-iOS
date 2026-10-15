@@ -56,9 +56,10 @@ enum DesignTokens {
     enum Color {
         static let background = adaptive(light: Palette.neutral[1], dark: Palette.neutral[9])
         static let surface = adaptive(light: Palette.neutral[0], dark: Palette.neutral[8])
-        static let textPrimary = adaptive(light: Palette.neutral[9], dark: Palette.neutral[0])
-        static let textSecondary = adaptive(light: Palette.neutral[5], dark: Palette.neutral[4])
-        static let textTertiary = adaptive(light: Palette.neutral[4], dark: Palette.neutral[5])
+        /// Reading text. Light hsl(0 0% 13%), dark is the inverse hsl(0 0% 87%).
+        static let textPrimary = adaptive(light: 0x212121, dark: 0xDEDEDE)
+        /// Metadata. Light hsl(0 0% 30%), dark is the inverse hsl(0 0% 70%).
+        static let textSecondary = adaptive(light: 0x4D4D4D, dark: 0xB3B3B3)
         /// Brand sky, Palette.blue step 2.
         static let primary = SwiftUI.Color(hex: Palette.blue[2])
         static let primaryBright = SwiftUI.Color(hex: Palette.blue[2])

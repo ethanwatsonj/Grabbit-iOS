@@ -311,6 +311,11 @@ struct LibraryView: View {
             .padding(.horizontal, DesignTokens.Spacing.md)
             .padding(.vertical, DesignTokens.Spacing.sm)
         }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(DesignTokens.Color.separator)
+                .frame(height: 1)
+        }
     }
 
     private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
@@ -361,18 +366,35 @@ struct LibraryView: View {
         return projectFilter ?? "Grabbit"
     }
 
+    private var selectedFileURLs: [URL] {
+        visibleEntries
+            .filter { selectedIDs.contains($0.id) }
+            .map(\.fileURL)
+    }
+
     private var organizeBar: some View {
-        HStack(spacing: DesignTokens.Spacing.md) {
+        ZStack {
             Text("\(selectedIDs.count) selected")
                 .font(DesignTokens.Typography.label)
                 .foregroundStyle(DesignTokens.Color.textSecondary)
-            Spacer()
-            Button("Organize") {
-                let ids = visibleEntries.map(\.id).filter { selectedIDs.contains($0) }
-                guard !ids.isEmpty else { return }
-                organizeSession = OrganizeSession(entryIDs: ids)
+                .lineLimit(1)
+
+            HStack(spacing: DesignTokens.Spacing.md) {
+                ShareLink(items: selectedFileURLs) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Share")
+                Spacer(minLength: 0)
+                Button("Organize") {
+                    let ids = visibleEntries.map(\.id).filter { selectedIDs.contains($0) }
+                    guard !ids.isEmpty else { return }
+                    organizeSession = OrganizeSession(entryIDs: ids)
+                }
+                .buttonStyle(GrabbitButtonStyle(prominent: true))
             }
-            .buttonStyle(GrabbitButtonStyle(prominent: true))
         }
         .padding(.horizontal, DesignTokens.Spacing.md)
         .padding(.vertical, DesignTokens.Spacing.sm)
@@ -426,19 +448,12 @@ struct LibraryView: View {
             VStack(alignment: .leading, spacing: density.showsCaption ? 6 : 0) {
                 thumbnail(entry)
                 if density.showsCaption {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(entry.displayName)
-                            .font(DesignTokens.Typography.font(size: 13, weight: .semibold))
-                            .foregroundStyle(DesignTokens.Color.textPrimary)
-                            .lineLimit(2)
-                        if let project = entry.projectTag?.name, !project.isEmpty {
-                            Text(project)
-                                .font(DesignTokens.Typography.caption)
-                                .foregroundStyle(DesignTokens.Color.textSecondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(entry.displayName)
+                        .font(DesignTokens.Typography.font(size: 13, weight: .semibold))
+                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
