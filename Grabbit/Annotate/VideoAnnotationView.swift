@@ -196,18 +196,17 @@ struct VideoAnnotationView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Undo")
                 .disabled(undoStack.isEmpty)
-                if !redoStack.isEmpty {
-                    Button(action: redo) {
-                        Image(systemName: "arrow.uturn.forward")
-                            .foregroundStyle(DesignTokens.Color.textPrimary)
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Redo")
-                    .transition(.move(edge: .leading).combined(with: .opacity))
+                .opacity(undoStack.isEmpty ? 0.4 : 1)
+                Button(action: redo) {
+                    Image(systemName: "arrow.uturn.forward")
+                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                        .frame(width: 44, height: 44)
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Redo")
+                .disabled(redoStack.isEmpty)
+                .opacity(redoStack.isEmpty ? 0.4 : 1)
             }
-            .animation(.spring(duration: 0.32, bounce: 0.12), value: redoStack.isEmpty)
         }
     }
 

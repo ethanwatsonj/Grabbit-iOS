@@ -138,13 +138,11 @@ struct ScreenshotAnnotationView: View {
                             }
                             .accessibilityLabel("Undo")
                             .disabled(undoStack.isEmpty)
-                            if !redoStack.isEmpty {
-                                Button(action: redo) {
-                                    Image(systemName: "arrow.uturn.forward")
-                                }
-                                .accessibilityLabel("Redo")
-                                .transition(.move(edge: .leading).combined(with: .opacity))
+                            Button(action: redo) {
+                                Image(systemName: "arrow.uturn.forward")
                             }
+                            .accessibilityLabel("Redo")
+                            .disabled(redoStack.isEmpty)
                             Menu {
                                 Button("Revert to Original", action: revertToOriginal)
                                     .disabled(!canRevert)
@@ -153,7 +151,6 @@ struct ScreenshotAnnotationView: View {
                             }
                             .accessibilityLabel("More")
                         }
-                        .animation(.spring(duration: 0.32, bounce: 0.12), value: redoStack.isEmpty)
                     }
                 }
             }
