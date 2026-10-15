@@ -441,7 +441,12 @@ struct ScreenshotAnnotationView: View {
             if distance < 0.04 {
                 pushUndo()
                 let side: CGFloat = 0.14
-                let rect = CGRect(x: end.x - side / 2, y: end.y - side / 2, width: side, height: side)
+                let rect = CGRect(
+                    x: min(max(end.x - side / 2, 0), 1 - side),
+                    y: min(max(end.y - side / 2, 0), 1 - side),
+                    width: side,
+                    height: side
+                )
                 let mark = Markup(kind: .emoji, rect: rect, text: emoji, stickerURL: stickerURL)
                 marks.append(mark)
                 selectedID = mark.id
@@ -461,12 +466,13 @@ struct ScreenshotAnnotationView: View {
         }
     }
 
-    /// Sticker under the pinch midpoint. Nil keeps canvas zoom (selection alone must not steal pinch).
+    /// Pinch on a sticker's white selection square (or the sticker itself) scales it. Nil keeps canvas zoom.
     private func stickerScaleTarget(at point: CGPoint) -> UUID? {
-        guard tool == .select else { return nil }
-        if let selected = selectedMark, selected.kind == .emoji, selected.contains(point) {
+        if let selected = selectedMark, selected.kind == .emoji,
+           selected.rect.insetBy(dx: -0.04, dy: -0.04).contains(point) {
             return selected.id
         }
+        guard tool == .select || tool == .emoji else { return nil }
         return marks.reversed().first { $0.kind == .emoji && $0.contains(point) }?.id
     }
 
@@ -504,8 +510,8 @@ struct ScreenshotAnnotationView: View {
         let width = origin.width * applied
         let height = origin.height * applied
         return CGRect(
-            x: origin.midX - width / 2,
-            y: origin.midY - height / 2,
+            x: min(max(origin.midX - width / 2, 0), 1 - width),
+            y: min(max(origin.midY - height / 2, 0), 1 - height),
             width: width,
             height: height
         )
@@ -844,9 +850,12 @@ struct ScreenshotAnnotationView: View {
             if !mark.stickerURL.isEmpty, let sticker = loadedStickers[mark.stickerURL] {
                 context.draw(Image(uiImage: sticker), in: MarkupRenderer.aspectFit(sticker.size, in: rect))
             } else if mark.stickerURL.isEmpty {
+                // Draw centered at a point so glyph side-bearings aren't clipped by `draw(_:in:)`.
+                let fontSize = min(rect.width, rect.height) * 0.78
                 context.draw(
-                    Text(mark.text).font(.system(size: min(max(rect.height * 0.82, 28), 72))),
-                    in: rect
+                    Text(mark.text).font(.system(size: max(fontSize, 22))),
+                    at: CGPoint(x: rect.midX, y: rect.midY),
+                    anchor: .center
                 )
             }
             if selected {
