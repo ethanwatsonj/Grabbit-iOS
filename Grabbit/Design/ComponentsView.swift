@@ -93,20 +93,20 @@ struct ComponentsView: View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
             sectionTitle("Button")
             stateLabel("Prominent")
-            Button("Organize") {}
+            Button("Tidy") {}
                 .buttonStyle(GrabbitButtonStyle(prominent: true))
             stateLabel("Quiet")
             Button("Dismiss") {}
                 .buttonStyle(GrabbitButtonStyle())
             stateLabel("Pressed")
             GrabbitButtonFace(prominent: true, pressed: true) {
-                Text("Organize")
+                Text("Tidy")
             }
             GrabbitButtonFace(pressed: true) {
                 Text("Dismiss")
             }
             stateLabel("Disabled")
-            Button("Organize") {}
+            Button("Tidy") {}
                 .buttonStyle(GrabbitButtonStyle(prominent: true))
                 .disabled(true)
             Button("Dismiss") {}

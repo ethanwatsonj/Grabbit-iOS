@@ -40,7 +40,7 @@ struct OrganizeSheet: View {
                 .padding(.bottom, pendingCount > 1 ? 72 : 0)
             }
             .background(Color.white)
-            .navigationTitle("Auto Organize")
+            .navigationTitle("Tidy")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.white, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
@@ -87,14 +87,14 @@ struct OrganizeSheet: View {
                     isShimmering: phase == .loading,
                     font: DesignTokens.Typography.font(size: 15),
                     idleColor: showsSuggestion ? DesignTokens.Color.textSecondary : DesignTokens.Color.textPrimary,
-                    voiceOverLabel: "\(draft.wrappedValue.pathLabel), auto-organizing"
+                    voiceOverLabel: "\(draft.wrappedValue.pathLabel), tidying"
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 if phase == .loading {
                     RabbitHopLoader(size: .compact)
                         .foregroundStyle(DesignTokens.Color.textSecondary)
-                        .accessibilityLabel("Auto-organizing")
+                        .accessibilityLabel("Tidying")
                 }
             }
 
@@ -104,7 +104,7 @@ struct OrganizeSheet: View {
                     .opacity(phase == .rejecting ? 0 : 1)
                     .transition(.move(edge: .top).combined(with: .opacity))
             } else if phase == .none {
-                Text("No suggestions — set Project manually, or try Auto Organize again.")
+                Text("No suggestions — set Project manually, or try Tidy again.")
                     .font(DesignTokens.Typography.font(size: 13))
                     .foregroundStyle(DesignTokens.Color.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

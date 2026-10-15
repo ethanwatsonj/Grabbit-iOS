@@ -44,7 +44,7 @@ struct SettingsView: View {
 
     private var autoOrganizeSection: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-            sectionHeader("Auto Organize")
+            sectionHeader("Tidy")
 
             providerRow(.appleFM) { appleFMStatus }
 

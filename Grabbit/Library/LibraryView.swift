@@ -410,7 +410,7 @@ struct LibraryView: View {
                 }
                 .accessibilityLabel("Share")
                 Spacer(minLength: 0)
-                Button("Organize") {
+                Button("Tidy") {
                     let ids = visibleEntries.map(\.id).filter { selectedIDs.contains($0) }
                     guard !ids.isEmpty else { return }
                     organizeSession = OrganizeSession(entryIDs: ids)
@@ -435,7 +435,7 @@ struct LibraryView: View {
         captureButton(entry)
             .contextMenu {
                 if !isSelecting {
-                    Button("Auto Organize") { organizeSession = OrganizeSession(entryIDs: [entry.id]) }
+                    Button("Tidy") { organizeSession = OrganizeSession(entryIDs: [entry.id]) }
                     Button("Rename") {
                         renameTarget = entry
                         renameText = entry.displayName
