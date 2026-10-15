@@ -193,13 +193,6 @@ struct SettingsView: View {
         }
     }
 
-    private var librarySection: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
-            sectionHeader("Library")
-            sectionFooter("Captures are stored in the Grabbit folder shared with the share sheet and screen recording extension.")
-        }
-    }
-
     private var appleFMStatus: some View {
         Text(appleAvailable ? "Available" : "Unavailable")
             .font(DesignTokens.Typography.caption)
