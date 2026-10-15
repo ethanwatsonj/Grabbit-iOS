@@ -62,7 +62,7 @@ struct LibraryView: View {
                     description: Text("Screenshots and recordings from the share sheet, screen recording, an attached folder, or the Photos Screenshots album show up here.")
                 )
             } else {
-                ScrollView {
+                ScrollView(.vertical) {
                     LazyVGrid(columns: gridColumns, spacing: DesignTokens.Spacing.sm) {
                         ForEach(visibleEntries) { entry in
                             captureCard(entry)
@@ -76,20 +76,33 @@ struct LibraryView: View {
                         }
                     }
                     .scrollTargetLayout()
-                    .padding(.horizontal, DesignTokens.Spacing.md)
                     .padding(.vertical, DesignTokens.Spacing.sm)
                     .animation(LibraryMotion.density, value: density)
                 }
+                .contentMargins(.horizontal, DesignTokens.Spacing.md, for: .scrollContent)
+                // Pin to leading-column IDs so multi-column scrollPosition never shifts the grid left.
                 .scrollPosition(id: $scrolledID, anchor: .topLeading)
-                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                 .transaction(value: isSelecting) { transaction in
                     transaction.animation = nil
                     transaction.disablesAnimations = true
                 }
                 .simultaneousGesture(pinchToChangeDensity)
-                .onChange(of: scrolledID) { _, _ in warmNearbyThumbnails() }
-                .onChange(of: density) { _, _ in warmNearbyThumbnails() }
-                .onAppear { warmNearbyThumbnails() }
+                .onChange(of: scrolledID) { _, _ in
+                    pinScrollIDToLeadingColumn()
+                    warmNearbyThumbnails()
+                }
+                .onChange(of: density) { _, _ in
+                    pinScrollIDToLeadingColumn()
+                    warmNearbyThumbnails()
+                }
+                .onChange(of: projectFilter) { _, _ in
+                    pinScrollIDToLeadingColumn()
+                    warmNearbyThumbnails()
+                }
+                .onAppear {
+                    pinScrollIDToLeadingColumn()
+                    warmNearbyThumbnails()
+                }
                 .sensoryFeedback(.selection, trigger: density)
             }
         }
@@ -499,6 +512,28 @@ struct LibraryView: View {
             .symbolRenderingMode(.palette)
             .foregroundStyle(DesignTokens.Color.textOnPrimary, DesignTokens.Color.primary)
             .accessibilityLabel("Selected")
+    }
+
+    /// Multi-column `scrollPosition` must target a leading-column card; a right-column ID shifts the grid off the left edge.
+    private func pinScrollIDToLeadingColumn() {
+        let pinned = leadingColumnID(near: scrolledID)
+        guard scrolledID != pinned else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            scrolledID = pinned
+        }
+    }
+
+    private func leadingColumnID(near id: UUID?) -> UUID? {
+        let entries = visibleEntries
+        guard !entries.isEmpty else { return nil }
+        let columns = max(density.columnCount, 1)
+        guard let id, let index = entries.firstIndex(where: { $0.id == id }) else {
+            return entries[0].id
+        }
+        guard columns > 1 else { return id }
+        return entries[index - (index % columns)].id
     }
 
     /// Decodes the cards about to enter the two-column grid so the shrink does not stall on disk.

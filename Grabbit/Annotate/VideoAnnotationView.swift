@@ -28,8 +28,9 @@ struct VideoAnnotationView: View {
     @State private var textFill: TextBackgroundStyle = .none
     @State private var textAnchor = CGPoint(x: 0.5, y: 0.5)
     @State private var textStageSize: CGSize = .zero
-    @State private var exporting = false
-    @State private var exportError: String?
+    @State private var sharing = false
+    @State private var shareError: String?
+    @State private var sharePayload: SharePayload?
     @State private var timeObserver: Any?
     @State private var undoStack: [AnnotationSnapshot] = []
     @State private var redoStack: [AnnotationSnapshot] = []
@@ -127,16 +128,21 @@ struct VideoAnnotationView: View {
                         Button("Done") { commitComposer() }
                             .fontWeight(.semibold)
                     } else {
-                        Button(exporting ? "Exporting" : "Export") { Task { await export() } }
+                        Button(sharing ? "Sharing" : "Share") { Task { await shareAnnotated() } }
                             .buttonStyle(GrabbitButtonStyle(prominent: true))
-                            .disabled(exporting)
+                            .disabled(sharing)
                     }
                 }
             }
-            .alert("Export", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+            .sheet(item: $sharePayload) { payload in
+                ActivityShareSheet(items: payload.items) {
+                    sharePayload = nil
+                }
+            }
+            .alert("Share", isPresented: Binding(get: { shareError != nil }, set: { if !$0 { shareError = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {
-                Text(exportError ?? "")
+                Text(shareError ?? "")
             }
             .captureIdentityDrawer(isPresented: $showIdentityDrawer, entryID: entryID)
             .onChange(of: composingText) { _, composing in
@@ -386,18 +392,18 @@ struct VideoAnnotationView: View {
         tool = .select
     }
 
-    private func export() async {
+    private func shareAnnotated() async {
         guard let entry = library.entry(id: entryID) else { return }
-        exporting = true
-        defer { exporting = false }
+        sharing = true
+        defer { sharing = false }
         do {
             let url = try await AnnotatedVideoExporter.export(sourceURL: entry.fileURL, marks: marks)
             if url != entry.fileURL {
                 _ = library.addRecording(at: url, name: url.lastPathComponent)
             }
-            dismiss()
+            sharePayload = SharePayload(items: [url])
         } catch {
-            exportError = error.localizedDescription
+            shareError = error.localizedDescription
         }
     }
 
