@@ -70,8 +70,10 @@ struct GrabbitToolRail<Trailing: View>: View {
                     VStack(spacing: 2) {
                         Image(systemName: item.symbol)
                             .font(.system(size: 16, weight: .semibold))
+                            .frame(width: Self.iconSide, height: Self.iconSide)
                         Text(item.title)
                             .font(DesignTokens.Typography.caption)
+                            .lineLimit(1)
                     }
                     .frame(minWidth: 64, minHeight: 44)
                     .foregroundStyle(selected ? DesignTokens.Color.textOnPrimary : DesignTokens.Color.textPrimary)
@@ -112,6 +114,8 @@ struct GrabbitToolRail<Trailing: View>: View {
     private static var itemRadius: CGFloat { DesignTokens.Radius.md }
     private static var inset: CGFloat { 6 }
     private static var shellRadius: CGFloat { itemRadius + inset }
+    /// Shared slot so every symbol occupies the same box, centered.
+    private static var iconSide: CGFloat { 24 }
 }
 
 extension GrabbitToolRail where Trailing == EmptyView {

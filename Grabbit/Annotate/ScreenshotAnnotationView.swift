@@ -148,17 +148,18 @@ struct ScreenshotAnnotationView: View {
                             .accessibilityLabel("Redo")
                             .disabled(redoStack.isEmpty)
                             Menu {
+                                Button {
+                                    Task { await shareAnnotated() }
+                                } label: {
+                                    Label(sharing ? "Sharing" : "Share", systemImage: "square.and.arrow.up")
+                                }
+                                .disabled(sharing || image == nil)
                                 Button("Revert to Original", action: revertToOriginal)
                                     .disabled(!canRevert)
                             } label: {
                                 Image(systemName: "ellipsis")
                             }
                             .accessibilityLabel("More")
-                            Button(sharing ? "Sharing" : "Share") {
-                                Task { await shareAnnotated() }
-                            }
-                            .buttonStyle(GrabbitButtonStyle(prominent: true))
-                            .disabled(sharing || image == nil)
                         }
                     }
                 }

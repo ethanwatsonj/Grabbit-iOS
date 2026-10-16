@@ -59,6 +59,10 @@ struct CaptureIdentityDrawer: View {
         organizePhase == .suggestion || organizePhase == .rejecting
     }
 
+    private var locksExistingFields: Bool {
+        organizePhase == .loading || showsSuggestion
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
             ZStack {
@@ -92,44 +96,17 @@ struct CaptureIdentityDrawer: View {
                 }
             }
 
-            CaptureProjectField(project: $project, options: library.projectNames) {
-                nameFocused = true
-            }
-            CaptureFileNameField(name: $name, focus: $nameFocused, onSubmit: save)
-
-            if organizePhase != .idle {
-                organizeSuggestion
-            }
-
-            Button("Save", action: save)
-                .buttonStyle(GrabbitButtonStyle(prominent: true, fillsWidth: true))
-                .disabled(!canSave)
-        }
-        .padding(.horizontal, DesignTokens.Spacing.lg)
-        .padding(.top, DesignTokens.Spacing.xl)
-        .padding(.bottom, DesignTokens.Spacing.lg)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignTokens.Color.surface.ignoresSafeArea(edges: .bottom))
-        .onAppear(perform: load)
-        .onDisappear { organizeTask?.cancel() }
-    }
-
-    private var organizeSuggestion: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-            if organizePhase == .loading {
-                HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
-                    CursorStyleShimmerText(
-                        text: currentPathLabel,
-                        isShimmering: true,
-                        font: DesignTokens.Typography.font(size: 15),
-                        voiceOverLabel: "\(currentPathLabel), tidying"
-                    )
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    RabbitHopLoader(size: .compact)
-                        .foregroundStyle(DesignTokens.Color.textSecondary)
-                        .accessibilityLabel("Tidying")
+            if locksExistingFields {
+                CaptureLockedProjectField(project: project, isLoading: organizePhase == .loading)
+                CaptureLockedFileNameField(name: name, isLoading: organizePhase == .loading)
+            } else {
+                CaptureProjectField(project: $project, options: library.projectNames) {
+                    nameFocused = true
                 }
-            } else if showsSuggestion {
+                CaptureFileNameField(name: $name, focus: $nameFocused, onSubmit: save)
+            }
+
+            if showsSuggestion {
                 suggestionFields
                     .scaleEffect(organizePhase == .rejecting ? 0.96 : 1, anchor: .top)
                     .opacity(organizePhase == .rejecting ? 0 : 1)
@@ -139,9 +116,20 @@ struct CaptureIdentityDrawer: View {
                     .foregroundStyle(DesignTokens.Color.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+
+            if !locksExistingFields {
+                Button("Save", action: save)
+                    .buttonStyle(GrabbitButtonStyle(prominent: true, fillsWidth: true))
+                    .disabled(!canSave)
+            }
         }
+        .padding(.horizontal, DesignTokens.Spacing.lg)
+        .padding(.top, DesignTokens.Spacing.xl)
+        .padding(.bottom, DesignTokens.Spacing.lg)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: showsSuggestion)
+        .background(DesignTokens.Color.surface.ignoresSafeArea(edges: .bottom))
+        .onAppear(perform: load)
+        .onDisappear { organizeTask?.cancel() }
     }
 
     private var suggestionFields: some View {
@@ -160,14 +148,6 @@ struct CaptureIdentityDrawer: View {
                 organizeDecisionButton(systemName: "xmark", label: "Dismiss suggestion", action: denySuggestion)
             }
         }
-    }
-
-    private var currentPathLabel: String {
-        let trimmedProject = project.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        let shownProject = trimmedProject.isEmpty ? "None" : trimmedProject
-        let shownName = trimmedName.isEmpty ? "Capture" : trimmedName
-        return "\(shownProject) / \(shownName)"
     }
 
     private func organizeDecisionButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
@@ -357,6 +337,81 @@ struct CaptureFileNameField: View {
             .padding(.horizontal, DesignTokens.Spacing.md)
             .captureFieldChrome()
             .accessibilityLabel("File name")
+    }
+}
+
+private struct CaptureLockedProjectField: View {
+    let project: String
+    var isLoading: Bool
+
+    private var label: String {
+        let trimmed = project.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "No project" : trimmed
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Image(systemName: "folder.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(DesignTokens.Color.textSecondary)
+                .padding(.leading, DesignTokens.Spacing.md)
+                .accessibilityHidden(true)
+
+            CursorStyleShimmerText(
+                text: label,
+                isShimmering: isLoading,
+                font: DesignTokens.Typography.body,
+                idleColor: project.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? DesignTokens.Color.textSecondary
+                    : DesignTokens.Color.textPrimary,
+                lineLimit: 1,
+                truncationMode: .tail,
+                voiceOverLabel: isLoading ? "\(label), tidying" : label
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, DesignTokens.Spacing.sm)
+            .padding(.trailing, DesignTokens.Spacing.xs)
+        }
+        .captureFieldChrome()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(isLoading ? "Project, tidying" : "Project")
+    }
+}
+
+private struct CaptureLockedFileNameField: View {
+    let name: String
+    var isLoading: Bool
+
+    private var label: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Name" : trimmed
+    }
+
+    var body: some View {
+        HStack(spacing: DesignTokens.Spacing.sm) {
+            CursorStyleShimmerText(
+                text: label,
+                isShimmering: isLoading,
+                font: DesignTokens.Typography.body,
+                idleColor: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? DesignTokens.Color.textSecondary
+                    : DesignTokens.Color.textPrimary,
+                lineLimit: 1,
+                truncationMode: .tail,
+                voiceOverLabel: isLoading ? "\(label), tidying" : label
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if isLoading {
+                RabbitHopLoader(size: .compact)
+                    .foregroundStyle(DesignTokens.Color.textSecondary)
+                    .accessibilityLabel("Tidying")
+            }
+        }
+        .padding(.horizontal, DesignTokens.Spacing.md)
+        .captureFieldChrome()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(isLoading ? "File name, tidying" : "File name")
     }
 }
 

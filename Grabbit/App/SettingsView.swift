@@ -98,6 +98,20 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            NavigationLink {
+                TidyEngineView()
+            } label: {
+                HStack {
+                    Text("How Tidy works")
+                        .font(DesignTokens.Typography.body)
+                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                    Spacer(minLength: DesignTokens.Spacing.sm)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(DesignTokens.Color.textSecondary)
+                }
+            }
         }
     }
 

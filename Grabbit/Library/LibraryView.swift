@@ -29,6 +29,12 @@ struct LibraryView: View {
     @State private var suppressCompanionMotion = false
     @State private var pairRevealGeneration = 0
     @State private var scrolledID: UUID?
+    /// Top-leading card to keep on screen while a column change relayouts the grid.
+    @State private var preservedScrollAnchor: UUID?
+    @State private var preservingScrollAnchor = false
+    @State private var scrollAnchorGeneration = 0
+    /// Last real top-leading card, used if the scroll binding flickers during a pinch.
+    @State private var lastStableScrollID: UUID?
     @State private var showNewProject = false
     @State private var newProjectText = ""
     @State private var showMediaPicker = false
@@ -87,12 +93,17 @@ struct LibraryView: View {
                     transaction.disablesAnimations = true
                 }
                 .simultaneousGesture(pinchToChangeDensity)
-                .onChange(of: scrolledID) { _, _ in
-                    pinScrollIDToLeadingColumn()
+                .onChange(of: scrolledID) { _, newID in
+                    restoreOrPinScrollAnchor()
+                    if !preservingScrollAnchor,
+                       let newID,
+                       newID == leadingColumnID(near: newID, columns: density.columnCount) {
+                        lastStableScrollID = newID
+                    }
                     warmNearbyThumbnails()
                 }
                 .onChange(of: density) { _, _ in
-                    pinScrollIDToLeadingColumn()
+                    restoreOrPinScrollAnchor()
                     warmNearbyThumbnails()
                 }
                 .onChange(of: projectFilter) { _, _ in
@@ -363,10 +374,11 @@ struct LibraryView: View {
             .onChanged { scale in
                 guard !pinchStepped, let next = density.stepped(byMagnification: scale) else { return }
                 pinchStepped = true
+                let focalID = scrolledID ?? lastStableScrollID
                 if density == .single, next == .pair {
                     pairRevealGeneration += 1
                     let generation = pairRevealGeneration
-                    pairRevealAnchor = scrolledID ?? visibleEntries.first?.id
+                    pairRevealAnchor = focalID ?? visibleEntries.first?.id
                     suppressCompanionMotion = true
                     var hidden = Transaction()
                     hidden.disablesAnimations = true
@@ -390,7 +402,8 @@ struct LibraryView: View {
                     pairCompanionOpacity = 1
                     suppressCompanionMotion = false
                 }
-                density = next
+                let anchor = leadingColumnID(near: focalID, columns: next.columnCount)
+                preserveScrollAnchor(anchor, alongsideDensity: next)
             }
             .onEnded { _ in
                 pinchStepped = false
@@ -514,10 +527,58 @@ struct LibraryView: View {
             .accessibilityLabel("Selected")
     }
 
+    /// Keeps the card at the top-left on screen while the column count changes.
+    /// A density relayout can momentarily clear `scrolledID`; pinning that empty value used to jump to the first item.
+    private func preserveScrollAnchor(_ anchor: UUID?, alongsideDensity next: LibraryDensity) {
+        scrollAnchorGeneration += 1
+        let generation = scrollAnchorGeneration
+        preservedScrollAnchor = anchor
+        preservingScrollAnchor = true
+        if let anchor {
+            lastStableScrollID = anchor
+        }
+        // Move the column change and the top-left card together. Corrections below stay unanimated so a relayout cannot ease toward the top.
+        withAnimation(LibraryMotion.density) {
+            density = next
+            scrolledID = anchor
+        }
+        Task { @MainActor in
+            await Task.yield()
+            guard generation == scrollAnchorGeneration else { return }
+            restorePreservedScrollAnchor()
+            try? await Task.sleep(for: .milliseconds(LibraryMotion.densitySettle))
+            guard generation == scrollAnchorGeneration else { return }
+            restorePreservedScrollAnchor()
+            try? await Task.sleep(for: .milliseconds(80))
+            guard generation == scrollAnchorGeneration else { return }
+            preservingScrollAnchor = false
+            preservedScrollAnchor = nil
+            pinScrollIDToLeadingColumn()
+            warmNearbyThumbnails()
+        }
+    }
+
+    private func restoreOrPinScrollAnchor() {
+        if preservingScrollAnchor {
+            restorePreservedScrollAnchor()
+        } else {
+            pinScrollIDToLeadingColumn()
+        }
+    }
+
+    private func restorePreservedScrollAnchor() {
+        guard let preservedScrollAnchor, scrolledID != preservedScrollAnchor else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            scrolledID = preservedScrollAnchor
+        }
+    }
+
     /// Multi-column `scrollPosition` must target a leading-column card; a right-column ID shifts the grid off the left edge.
     private func pinScrollIDToLeadingColumn() {
-        let pinned = leadingColumnID(near: scrolledID)
-        guard scrolledID != pinned else { return }
+        let pinned = leadingColumnID(near: scrolledID, columns: density.columnCount)
+        guard let pinned, scrolledID != pinned else { return }
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -525,14 +586,15 @@ struct LibraryView: View {
         }
     }
 
-    private func leadingColumnID(near id: UUID?) -> UUID? {
+    /// Leading card of the row that contains `id` at `columns`. A missing id stays unset so a transient clear cannot jump to the top.
+    private func leadingColumnID(near id: UUID?, columns: Int) -> UUID? {
         let entries = visibleEntries
-        guard !entries.isEmpty else { return nil }
-        let columns = max(density.columnCount, 1)
-        guard let id, let index = entries.firstIndex(where: { $0.id == id }) else {
+        guard !entries.isEmpty, let id else { return nil }
+        guard let index = entries.firstIndex(where: { $0.id == id }) else {
             return entries[0].id
         }
-        guard columns > 1 else { return id }
+        let columns = max(columns, 1)
+        guard columns > 1 else { return entries[index].id }
         return entries[index - (index % columns)].id
     }
 
@@ -540,7 +602,8 @@ struct LibraryView: View {
     private func warmNearbyThumbnails() {
         let entries = visibleEntries
         guard !entries.isEmpty else { return }
-        let start = entries.firstIndex { $0.id == (scrolledID ?? entries.first?.id) } ?? 0
+        let anchorID = (preservingScrollAnchor ? preservedScrollAnchor : nil) ?? scrolledID ?? lastStableScrollID
+        let start = entries.firstIndex { $0.id == (anchorID ?? entries.first?.id) } ?? 0
         let lookahead = density == .single ? 10 : 16
         let end = min(entries.count, start + lookahead)
         let urls = entries[start..<end].compactMap(\.thumbnailURL)
@@ -710,6 +773,8 @@ private enum LibraryMotion {
     /// Companions fade in with the shrink instead of trailing it.
     static let companionReveal = Animation.easeOut(duration: 0.2)
     static let companionHold: UInt64 = 340
+    /// Long enough for the density spring to finish before releasing the scroll anchor.
+    static let densitySettle: UInt64 = 520
 }
 
 private enum ThumbnailCache {
