@@ -193,3 +193,130 @@ struct SlackmojiThumbnail: View {
         }
     }
 }
+
+/// Non-scrolling sticker tray: as many Slackmojis as fit, then a far-right library control.
+struct StickerPreviewStrip: View {
+    @ObservedObject private var catalog = SlackmojiCatalog.shared
+    @Binding var selectedURL: String
+    @Binding var selectedName: String
+    var onOpenLibrary: () -> Void
+
+    private let thumb: CGFloat = 28
+    private let cellPad: CGFloat = 6
+    private let spacing: CGFloat = 4
+    private let moreWidth: CGFloat = 36
+    private let horizontalPadding: CGFloat = 12
+
+    private var cellSize: CGFloat { thumb + cellPad * 2 }
+
+    var body: some View {
+        GeometryReader { geo in
+            let capacity = slotCapacity(for: geo.size.width)
+            let orphan = orphanSelectedURL
+            let catalogBudget = orphan == nil ? capacity : max(0, capacity - 1)
+            let items = previewItems(maxCount: catalogBudget)
+
+            HStack(spacing: spacing) {
+                ForEach(items) { item in
+                    stickerButton(
+                        url: item.imageURL,
+                        name: item.name,
+                        selected: item.imageURL.absoluteString == selectedURL
+                    ) {
+                        selectedURL = item.imageURL.absoluteString
+                        selectedName = item.name
+                    }
+                }
+
+                if let orphan {
+                    stickerButton(
+                        url: orphan,
+                        name: selectedName.isEmpty ? "Selected sticker" : selectedName,
+                        selected: true
+                    ) {}
+                }
+
+                Spacer(minLength: 0)
+
+                Button(action: onOpenLibrary) {
+                    Image(systemName: "square.grid.2x2")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                        .frame(width: moreWidth, height: cellSize)
+                        .background(
+                            DesignTokens.Color.separator.opacity(0.55),
+                            in: Circle()
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("More Slackmojis")
+            }
+            .padding(.horizontal, horizontalPadding)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+        }
+        .frame(height: cellSize + 8)
+        .background(DesignTokens.Color.surface)
+        .onAppear {
+            catalog.loadIfNeeded()
+            ensureSelection()
+        }
+        .onChange(of: catalog.entries.map(\.id)) { _, _ in
+            ensureSelection()
+        }
+    }
+
+    private func stickerButton(
+        url: URL,
+        name: String,
+        selected: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            SlackmojiThumbnail(url: url)
+                .frame(width: thumb, height: thumb)
+                .padding(cellPad)
+                .background(
+                    selected ? DesignTokens.Color.primary.opacity(0.35) : Color.clear,
+                    in: Circle()
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    /// How many sticker cells fit beside the far-right library button (no scrolling).
+    private func slotCapacity(for width: CGFloat) -> Int {
+        let available = width - horizontalPadding * 2 - moreWidth - spacing
+        guard available >= cellSize else { return 0 }
+        return Int(floor((available + spacing) / (cellSize + spacing)))
+    }
+
+    private func previewItems(maxCount: Int) -> [Slackmoji] {
+        let entries = catalog.entries
+        guard maxCount > 0 else { return [] }
+        let head = Array(entries.prefix(maxCount))
+        guard let selected = entries.first(where: { $0.imageURL.absoluteString == selectedURL }) else {
+            return head
+        }
+        // Keep a library pick visible even when it falls outside the fitted prefix.
+        if head.contains(where: { $0.id == selected.id }) { return head }
+        if maxCount == 1 { return [selected] }
+        return Array(entries.filter { $0.id != selected.id }.prefix(maxCount - 1)) + [selected]
+    }
+
+    /// Selected via search / library but not present in the browsable catalog prefix source.
+    private var orphanSelectedURL: URL? {
+        guard !selectedURL.isEmpty,
+              let url = URL(string: selectedURL),
+              !catalog.entries.contains(where: { $0.imageURL.absoluteString == selectedURL })
+        else { return nil }
+        return url
+    }
+
+    private func ensureSelection() {
+        guard selectedURL.isEmpty, let first = catalog.entries.first else { return }
+        selectedURL = first.imageURL.absoluteString
+        selectedName = first.name
+    }
+}
