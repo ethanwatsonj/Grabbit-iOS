@@ -213,17 +213,11 @@ struct SettingsView: View {
     private func optionRow(label: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: DesignTokens.Spacing.md) {
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 18, weight: .semibold))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(
-                        selected ? DesignTokens.Color.textOnPrimary : DesignTokens.Color.textSecondary,
-                        selected ? DesignTokens.Color.primary : DesignTokens.Color.textSecondary
-                    )
                 Text(label)
                     .font(DesignTokens.Typography.body)
                     .foregroundStyle(DesignTokens.Color.textPrimary)
                 Spacer(minLength: DesignTokens.Spacing.sm)
+                radioIndicator(selected: selected)
             }
             .contentShape(Rectangle())
         }
@@ -238,23 +232,36 @@ struct SettingsView: View {
             experiments.libraryHeaderStyle = style
         } label: {
             HStack(spacing: DesignTokens.Spacing.md) {
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 18, weight: .semibold))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(
-                        selected ? DesignTokens.Color.textOnPrimary : DesignTokens.Color.textSecondary,
-                        selected ? DesignTokens.Color.primary : DesignTokens.Color.textSecondary
-                    )
                 Text(style.settingsLabel)
                     .font(DesignTokens.Typography.body)
                     .foregroundStyle(DesignTokens.Color.textPrimary)
                 Spacer(minLength: DesignTokens.Spacing.sm)
+                radioIndicator(selected: selected)
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(style.settingsLabel)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func radioIndicator(selected: Bool) -> some View {
+        ZStack {
+            Circle()
+                .fill(selected ? DesignTokens.Color.primary : Color.clear)
+            Circle()
+                .strokeBorder(
+                    selected ? DesignTokens.Color.primary : DesignTokens.Color.textSecondary.opacity(0.45),
+                    lineWidth: 1.5
+                )
+            if selected {
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 8, height: 8)
+            }
+        }
+        .frame(width: 24, height: 24)
+        .accessibilityHidden(true)
     }
 
     private var designSection: some View {
@@ -294,18 +301,12 @@ struct SettingsView: View {
             provider = item
         } label: {
             HStack(spacing: DesignTokens.Spacing.md) {
-                Image(systemName: provider == item ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 18, weight: .semibold))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(
-                        provider == item ? DesignTokens.Color.textOnPrimary : DesignTokens.Color.textSecondary,
-                        provider == item ? DesignTokens.Color.primary : DesignTokens.Color.textSecondary
-                    )
                 Text(item.settingsLabel)
                     .font(DesignTokens.Typography.body)
                     .foregroundStyle(DesignTokens.Color.textPrimary)
                 Spacer(minLength: DesignTokens.Spacing.sm)
                 trailing()
+                radioIndicator(selected: provider == item)
             }
             .contentShape(Rectangle())
         }
