@@ -67,6 +67,12 @@ final class CaptureDestinationMappingCache {
         if didChange { persist() }
     }
 
+    func removeProductFolder(_ name: String) {
+        let before = mappings.count
+        mappings = mappings.filter { $0.value.productFolder.caseInsensitiveCompare(name) != .orderedSame }
+        if mappings.count != before { persist() }
+    }
+
     nonisolated static func fingerprint(from ocrText: String) -> String {
         let compact = ocrText
             .lowercased()
