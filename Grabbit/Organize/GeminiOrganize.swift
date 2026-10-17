@@ -147,8 +147,9 @@ nonisolated enum GeminiOrganize {
             - A short Title Case title of what the image or video still is about: the subject, scene, or on-screen content (about 3–7 words).
             - Ignore window chrome (sidebar, tabs, Agents, New Chat) unless that chrome is the subject.
             - Do not return the folder name by itself.
+            - Never include "Screenshot", "Screenshots", or "Screen Recording" — name the subject, not the capture medium.
             - Good: "Kitchen Island Material Board", "Invoice Approval Flow", "Pam Ritzenthaler Video Call".
-            - Bad: "Cursor Agents Chat Session", a single breadcrumb such as "Extension", lone view titles ("Design", "Parts"), or the folder name alone.
+            - Bad: "Arc Windows Blue Screenshot", "Cursor Agents Chat Session", a single breadcrumb such as "Extension", lone view titles ("Design", "Parts"), or the folder name alone.
             - Leave empty only when the capture is truly unusable (blank, pure chrome, no readable subject).
 
             suggestedProject:
@@ -214,7 +215,7 @@ nonisolated enum GeminiOrganize {
         }
 
         let project = OrganizeLabels.sanitizedLabel(json["suggestedProject"] as? String)
-        let name = OrganizeLabels.sanitizedLabel(json["suggestedName"] as? String)
+        let name = OrganizeLabels.sanitizedFilename(json["suggestedName"] as? String)
         let strongRename = name.map(OrganizeLabels.isStrongOrganizeFilename) == true
         guard project != nil || strongRename else { return nil }
 

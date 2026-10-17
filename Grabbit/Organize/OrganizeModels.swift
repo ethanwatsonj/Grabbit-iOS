@@ -119,7 +119,12 @@ nonisolated enum OrganizeLabels {
     ]
 
     private static let softMediaFilenameTokens: Set<String> = [
-        "photo", "image", "portrait", "picture",
+        "photo", "image", "portrait", "picture", "screenshot", "screenshots",
+    ]
+
+    /// Filler words that describe the capture medium, not the subject — drop from filenames.
+    private static let filenameNoiseTokens: Set<String> = [
+        "screenshot", "screenshots", "screengrab", "screengrabbed",
     ]
 
     private static let genericWindowTitles: Set<String> = [
@@ -192,6 +197,15 @@ nonisolated enum OrganizeLabels {
         if placeholderValues.contains(cleaned.lowercased()) { return nil }
         if isRejectedOrganizeLabel(cleaned) { return nil }
         return String(cleaned.prefix(120))
+    }
+
+    /// Like `sanitizedLabel`, but drops capture-medium filler ("Screenshot", etc.).
+    static func sanitizedFilename(_ raw: String?) -> String? {
+        guard let base = sanitizedLabel(raw) else { return nil }
+        let words = base.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let kept = words.filter { !filenameNoiseTokens.contains($0.lowercased()) }
+        guard !kept.isEmpty else { return nil }
+        return sanitizedLabel(kept.joined(separator: " "))
     }
 
     static func sanitizedProjectName(_ raw: String) -> String? {
