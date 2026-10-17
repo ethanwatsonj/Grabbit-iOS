@@ -379,18 +379,6 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Tidy")
-
-                Button {
-                    annotateID = entry.id
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(DesignTokens.Color.textSecondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Annotate")
             }
         }
         .padding(.vertical, DesignTokens.Spacing.sm)
@@ -399,8 +387,11 @@ struct LibraryView: View {
         .onTapGesture {
             if isSelecting {
                 toggleSelection(entry.id)
+            } else {
+                annotateID = entry.id
             }
         }
+        .accessibilityAddTraits(.isButton)
         .contextMenu {
             if !isSelecting {
                 Button("Tidy") { organizeSession = OrganizeSession(entryIDs: [entry.id]) }
