@@ -315,11 +315,12 @@ enum TextAlignmentStyle: String, CaseIterable, Identifiable {
 }
 
 enum TextBackgroundStyle: String, CaseIterable {
-    case none, highlight, solid
+    case none, outline, highlight, solid
 
     var next: TextBackgroundStyle {
         switch self {
-        case .none: .highlight
+        case .none: .outline
+        case .outline: .highlight
         case .highlight: .solid
         case .solid: .none
         }
@@ -328,6 +329,7 @@ enum TextBackgroundStyle: String, CaseIterable {
     var symbol: String {
         switch self {
         case .none: "character"
+        case .outline: "a.circle"
         case .highlight: "character.textbox"
         case .solid: "a.square.fill"
         }
@@ -358,11 +360,16 @@ enum TextMarkupDrawing {
 
     static func foregroundHex(color: UInt32, background: TextBackgroundStyle) -> UInt32 {
         switch background {
-        case .none:
+        case .none, .outline:
             return color
         case .highlight, .solid:
             return isLight(color) ? 0x171717 : 0xFFFFFF
         }
+    }
+
+    /// Black or white stroke that contrasts with the fill color.
+    static func outlineHex(forFill color: UInt32) -> UInt32 {
+        isLight(color) ? 0x171717 : 0xFFFFFF
     }
 
     static func isLight(_ hex: UInt32) -> Bool {
@@ -413,7 +420,7 @@ enum TextMarkupDrawing {
         let fontSize = fontSize(canvasHeight: canvasHeight)
         let background = mark.resolvedBackground
         let inset = padding(background: background, fontSize: fontSize)
-        if background != .none {
+        if background == .highlight || background == .solid {
             let alpha: CGFloat = background == .highlight ? 0.78 : 1
             context.saveGState()
             UIColor(hex: mark.color).withAlphaComponent(alpha).setFill()
@@ -423,14 +430,24 @@ enum TextMarkupDrawing {
         }
 
         let textRect = rect.insetBy(dx: inset.left, dy: inset.top)
+        let drawOptions: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+        if background == .outline {
+            // Stroke first (black or white), then fill with the chosen color.
+            let stroked = outlinedAttributedString(trimmed, mark: mark, fontSize: fontSize, strokeOnly: true)
+            stroked.draw(with: textRect, options: drawOptions, context: nil)
+            let filled = attributedString(trimmed, mark: mark, fontSize: fontSize)
+            filled.draw(with: textRect, options: drawOptions, context: nil)
+            return
+        }
+
         let attributed = attributedString(trimmed, mark: mark, fontSize: fontSize)
         if background == .none {
             context.saveGState()
-            context.setShadow(offset: .zero, blur: max(2, fontSize * 0.12), color: outlineColor(for: mark.color).cgColor)
-            attributed.draw(with: textRect, options: [.usesLineFragmentOrigin], context: nil)
+            context.setShadow(offset: .zero, blur: max(2, fontSize * 0.12), color: softHaloColor(for: mark.color).cgColor)
+            attributed.draw(with: textRect, options: drawOptions, context: nil)
             context.restoreGState()
         }
-        attributed.draw(with: textRect, options: [.usesLineFragmentOrigin], context: nil)
+        attributed.draw(with: textRect, options: drawOptions, context: nil)
     }
 
     private static func measuredSize(text: String, mark: Markup, fontSize: CGFloat, maxWidth: CGFloat) -> CGSize {
@@ -441,8 +458,9 @@ enum TextMarkupDrawing {
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             context: nil
         )
-        let width = min(maxWidth, ceil(bounds.width) + inset.left + inset.right + fontSize * 0.15)
-        let height = ceil(bounds.height) + inset.top + inset.bottom
+        let strokePad = mark.resolvedBackground == .outline ? fontSize * 0.22 : fontSize * 0.15
+        let width = min(maxWidth, ceil(bounds.width) + inset.left + inset.right + strokePad)
+        let height = ceil(bounds.height) + inset.top + inset.bottom + (mark.resolvedBackground == .outline ? fontSize * 0.12 : 0)
         return CGSize(width: width, height: height)
     }
 
@@ -459,16 +477,41 @@ enum TextMarkupDrawing {
         return NSAttributedString(string: text, attributes: attributes)
     }
 
+    /// Glyph stroke in contrasting black or white. Positive strokeWidth is stroke-only.
+    private static func outlinedAttributedString(
+        _ text: String,
+        mark: Markup,
+        fontSize: CGFloat,
+        strokeOnly: Bool
+    ) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = mark.resolvedAlignment.ns
+        paragraph.lineBreakMode = .byWordWrapping
+        let stroke = UIColor(hex: outlineHex(forFill: mark.color))
+        // Percentage of point size; ~8% reads as a clear meme-style outline.
+        let width = strokeOnly ? 8 : -8
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: mark.resolvedFont.uiFont(size: fontSize),
+            .foregroundColor: stroke,
+            .strokeColor: stroke,
+            .strokeWidth: width,
+            .paragraphStyle: paragraph,
+        ]
+        return NSAttributedString(string: text, attributes: attributes)
+    }
+
     private static func padding(background: TextBackgroundStyle, fontSize: CGFloat) -> UIEdgeInsets {
         switch background {
         case .none:
             UIEdgeInsets(top: fontSize * 0.12, left: fontSize * 0.16, bottom: fontSize * 0.12, right: fontSize * 0.16)
+        case .outline:
+            UIEdgeInsets(top: fontSize * 0.22, left: fontSize * 0.28, bottom: fontSize * 0.22, right: fontSize * 0.28)
         case .highlight, .solid:
             UIEdgeInsets(top: fontSize * 0.2, left: fontSize * 0.42, bottom: fontSize * 0.2, right: fontSize * 0.42)
         }
     }
 
-    private static func outlineColor(for hex: UInt32) -> UIColor {
+    private static func softHaloColor(for hex: UInt32) -> UIColor {
         isLight(hex) ? UIColor.black.withAlphaComponent(0.85) : UIColor.white.withAlphaComponent(0.9)
     }
 }
