@@ -652,7 +652,8 @@ struct LibraryView: View {
     }
 
     private var navigationTitle: String {
-        projectFilter ?? "Grabbit"
+        if isSelecting { return "Select media" }
+        return projectFilter ?? "Grabbit"
     }
 
     private var selectedFileURLs: [URL] {
