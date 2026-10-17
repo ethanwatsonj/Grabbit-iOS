@@ -334,7 +334,8 @@ struct LibraryView: View {
     }
 
     private var dailyQueueButton: some View {
-        Button {
+        let glass = experiments.libraryHeaderStyle == .glass
+        return Button {
             showDailyQueue = true
         } label: {
             HStack(spacing: DesignTokens.Spacing.sm) {
@@ -360,11 +361,17 @@ struct LibraryView: View {
             .padding(.leading, DesignTokens.Spacing.lg)
             .padding(.trailing, DesignTokens.Spacing.sm)
             .frame(minHeight: 48)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background {
+                if glass {
+                    Capsule().fill(.ultraThinMaterial)
+                } else {
+                    Capsule().fill(DesignTokens.Color.surface)
+                }
+            }
             .overlay {
                 Capsule().strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
             }
-            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+            .shadow(color: .black.opacity(glass ? 0.12 : 0.08), radius: glass ? 10 : 6, y: 4)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(dailyQueue.isAllSet ? "Daily queue, all set" : "Daily queue, \(dailyQueue.drafts.count) captures")
