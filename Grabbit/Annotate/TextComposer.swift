@@ -171,8 +171,9 @@ struct TextComposer<Backdrop: View>: View {
         let ink = Color(hex: TextMarkupDrawing.foregroundHex(color: color, background: backgroundStyle))
         // Match TextMarkupDrawing padding + glyph bleed so descenders / italics aren't clipped while editing.
         let fontSize: CGFloat = 32
-        let horizontalPad: CGFloat = backgroundStyle == .none ? fontSize * 0.50 : fontSize * 0.64
-        let verticalPad: CGFloat = backgroundStyle == .none ? fontSize * 0.46 : fontSize * 0.42
+        let usesBox = backgroundStyle == .highlight || backgroundStyle == .solid
+        let horizontalPad: CGFloat = usesBox ? fontSize * 0.64 : (backgroundStyle == .outline ? fontSize * 0.56 : fontSize * 0.50)
+        let verticalPad: CGFloat = usesBox ? fontSize * 0.42 : (backgroundStyle == .outline ? fontSize * 0.48 : fontSize * 0.46)
         let fieldWidth = max(size.width * 0.86, 40)
         let field = TextField(
             "Add text",
@@ -192,7 +193,16 @@ struct TextComposer<Backdrop: View>: View {
         let shown = displayAnchor(in: size, stageSize: stageSize, fieldWidth: fieldWidth)
         return field
             .background { textBackdrop }
-            .shadow(color: backgroundStyle == .none ? outline : .clear, radius: 1.5, y: 0)
+            .shadow(color: backgroundStyle == .none ? softHalo : .clear, radius: 1.5, y: 0)
+            // TextField can't stroke glyphs; approximate outline while editing.
+            .shadow(color: backgroundStyle == .outline ? hardOutline : .clear, radius: 0, x: 1.2, y: 0)
+            .shadow(color: backgroundStyle == .outline ? hardOutline : .clear, radius: 0, x: -1.2, y: 0)
+            .shadow(color: backgroundStyle == .outline ? hardOutline : .clear, radius: 0, x: 0, y: 1.2)
+            .shadow(color: backgroundStyle == .outline ? hardOutline : .clear, radius: 0, x: 0, y: -1.2)
+            .shadow(color: backgroundStyle == .outline ? hardOutline : .clear, radius: 0, x: 0.9, y: 0.9)
+            .shadow(color: backgroundStyle == .outline ? hardOutline : .clear, radius: 0, x: -0.9, y: 0.9)
+            .shadow(color: backgroundStyle == .outline ? hardOutline : .clear, radius: 0, x: 0.9, y: -0.9)
+            .shadow(color: backgroundStyle == .outline ? hardOutline : .clear, radius: 0, x: -0.9, y: -0.9)
             .frame(width: fieldWidth, alignment: .topLeading)
             .background {
                 GeometryReader { proxy in
@@ -236,14 +246,18 @@ struct TextComposer<Backdrop: View>: View {
 
     @ViewBuilder
     private var textBackdrop: some View {
-        if backgroundStyle != .none {
+        if backgroundStyle == .highlight || backgroundStyle == .solid {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color(hex: color).opacity(backgroundStyle == .highlight ? 0.78 : 1))
         }
     }
 
-    private var outline: Color {
+    private var softHalo: Color {
         TextMarkupDrawing.isLight(color) ? Color.black.opacity(0.85) : Color.white.opacity(0.9)
+    }
+
+    private var hardOutline: Color {
+        Color(hex: TextMarkupDrawing.outlineHex(forFill: color))
     }
 
     private func drag(in size: CGSize, fieldWidth: CGFloat) -> some Gesture {
