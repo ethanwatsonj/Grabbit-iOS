@@ -184,7 +184,7 @@ enum AnnotatedVideoExporter {
         let renderer = UIGraphicsImageRenderer(size: size)
         let ui = renderer.image { context in
             let rect = MarkupRenderer.pixelRect(mark.rect, in: size)
-            TextMarkupDrawing.draw(mark, in: rect, canvasHeight: size.height, context: context.cgContext)
+            TextMarkupDrawing.drawFitting(mark, around: rect, canvasSize: size, context: context.cgContext)
         }
         guard let cg = ui.cgImage else { return nil }
         return CIImage(cgImage: cg).transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -size.height))
