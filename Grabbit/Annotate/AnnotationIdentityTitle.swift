@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import UIKit
 
 struct AnnotationIdentityTitle: View {
     @EnvironmentObject private var library: LibraryStore
@@ -320,7 +321,7 @@ struct CaptureIdentityDrawer: View {
         case .autoDrawer:
             beginAutoDrawerSuggest()
         case .perField:
-            nameFocused = true
+            nameFocused = false
             beginFieldSuggest()
         case .manual:
             nameFocused = false
@@ -525,59 +526,67 @@ struct CaptureProjectField: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
-            HStack(spacing: 0) {
-                Image(systemName: "folder.fill")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(DesignTokens.Color.textSecondary)
-                    .padding(.leading, DesignTokens.Spacing.md)
-                    .accessibilityHidden(true)
+        HStack(spacing: 0) {
+            Image(systemName: "folder.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(DesignTokens.Color.textSecondary)
+                .padding(.leading, DesignTokens.Spacing.md)
+                .accessibilityHidden(true)
 
-                TextField("No project", text: $project)
-                    .font(DesignTokens.Typography.body)
-                    .foregroundStyle(DesignTokens.Color.textPrimary)
-                    .textInputAutocapitalization(.words)
-                    .autocorrectionDisabled()
-                    .submitLabel(.next)
-                    .onSubmit {
-                        menuExpanded = false
-                        onSubmit()
-                    }
-                    .padding(.leading, DesignTokens.Spacing.sm)
-                    .padding(.trailing, DesignTokens.Spacing.xs)
-                    .accessibilityLabel("Project")
-
-                Rectangle()
-                    .fill(DesignTokens.Color.separator)
-                    .frame(width: 1, height: 22)
-                    .accessibilityHidden(true)
-
-                if customMenu {
-                    Button {
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                            menuExpanded.toggle()
-                        }
-                    } label: {
-                        Image(systemName: menuExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(DesignTokens.Color.textSecondary)
-                            .frame(width: 40, height: 48)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Choose project")
-                    .accessibilityValue(menuExpanded ? "Expanded" : "Collapsed")
-                } else {
-                    systemMenu
+            TextField("No project", text: $project)
+                .font(DesignTokens.Typography.body)
+                .foregroundStyle(DesignTokens.Color.textPrimary)
+                .textInputAutocapitalization(.words)
+                .autocorrectionDisabled()
+                .submitLabel(.next)
+                .onSubmit {
+                    menuExpanded = false
+                    onSubmit()
                 }
-            }
-            .captureFieldChrome()
+                .padding(.leading, DesignTokens.Spacing.sm)
+                .padding(.trailing, DesignTokens.Spacing.xs)
+                .accessibilityLabel("Project")
 
+            Rectangle()
+                .fill(DesignTokens.Color.separator)
+                .frame(width: 1, height: 22)
+                .accessibilityHidden(true)
+
+            if customMenu {
+                Button {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder),
+                        to: nil,
+                        from: nil,
+                        for: nil
+                    )
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                        menuExpanded.toggle()
+                    }
+                } label: {
+                    Image(systemName: menuExpanded ? "chevron.up" : "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(DesignTokens.Color.textSecondary)
+                        .frame(width: 40, height: 48)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Choose project")
+                .accessibilityValue(menuExpanded ? "Expanded" : "Collapsed")
+            } else {
+                systemMenu
+            }
+        }
+        .captureFieldChrome()
+        // Float over the fields below — don't grow the drawer.
+        .overlay(alignment: .top) {
             if customMenu, menuExpanded {
                 customProjectMenu
+                    .offset(y: 48 + DesignTokens.Spacing.xs)
                     .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
+        .zIndex(menuExpanded ? 1 : 0)
         .onChange(of: collapseWhen) { _, focused in
             if focused { menuExpanded = false }
         }
