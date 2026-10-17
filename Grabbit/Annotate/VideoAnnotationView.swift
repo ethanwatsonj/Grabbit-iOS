@@ -130,6 +130,12 @@ struct VideoAnnotationView: View {
                             .fontWeight(.semibold)
                     } else {
                         HStack(spacing: 8) {
+                            // Keep trash pinned on the left so undo/redo don't shift when selection changes.
+                            Button(role: .destructive, action: deleteSelectedMark) {
+                                Image(systemName: "trash")
+                            }
+                            .accessibilityLabel("Delete")
+                            .disabled(!canDeleteSelected)
                             Button(action: undo) {
                                 Image(systemName: "arrow.uturn.backward")
                             }
@@ -140,12 +146,6 @@ struct VideoAnnotationView: View {
                             }
                             .accessibilityLabel("Redo")
                             .disabled(redoStack.isEmpty)
-                            if canDeleteSelected {
-                                Button(role: .destructive, action: deleteSelectedMark) {
-                                    Image(systemName: "trash")
-                                }
-                                .accessibilityLabel("Delete")
-                            }
                             Menu {
                                 Button(sharing ? "Sharing…" : "Share") {
                                     Task { await shareAnnotated() }
