@@ -154,8 +154,10 @@ struct TextComposer<Backdrop: View>: View {
 
     private func textField(in frame: CGRect, stageSize: CGSize) -> some View {
         let ink = Color(hex: TextMarkupDrawing.foregroundHex(color: color, background: backgroundStyle))
-        let horizontalPad: CGFloat = backgroundStyle == .none ? 8 : 16
-        let verticalPad: CGFloat = backgroundStyle == .none ? 4 : 8
+        // Match TextMarkupDrawing padding + glyph bleed so descenders / italics aren't clipped while editing.
+        let fontSize: CGFloat = 32
+        let horizontalPad: CGFloat = backgroundStyle == .none ? fontSize * 0.50 : fontSize * 0.64
+        let verticalPad: CGFloat = backgroundStyle == .none ? fontSize * 0.46 : fontSize * 0.42
         let field = TextField(
             "Add text",
             text: $text,
@@ -163,18 +165,19 @@ struct TextComposer<Backdrop: View>: View {
             axis: .vertical
         )
         .focused($focused)
-        .font(fontStyle.swiftUIFont(size: 32))
+        .font(fontStyle.swiftUIFont(size: fontSize))
         .foregroundStyle(ink)
         .multilineTextAlignment(alignment.swiftUI)
         .tint(ink)
         .padding(.horizontal, horizontalPad)
         .padding(.vertical, verticalPad)
+        .fixedSize(horizontal: false, vertical: true)
 
         let shown = displayAnchor(in: frame, stageSize: stageSize)
         return field
             .background { textBackdrop }
             .shadow(color: backgroundStyle == .none ? outline : .clear, radius: 1.5, y: 0)
-            .frame(width: max(frame.width * 0.86, 40))
+            .frame(width: max(frame.width * 0.86, 40), alignment: .topLeading)
             .position(x: frame.minX + shown.x * frame.width, y: frame.minY + shown.y * frame.height)
             .animation(previewingPlacement ? .easeOut(duration: 0.25) : nil, value: keyboardOverlap)
             .animation(previewingPlacement ? .easeOut(duration: 0.25) : nil, value: controlsHeight)

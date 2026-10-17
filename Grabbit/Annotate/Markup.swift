@@ -402,6 +402,7 @@ enum TextMarkupDrawing {
         let fontSize = fontSize(canvasHeight: canvasHeight)
         let background = mark.resolvedBackground
         let inset = padding(background: background, fontSize: fontSize)
+        let bleed = glyphBleed(fontSize: fontSize, background: background)
         if background != .none {
             let alpha: CGFloat = background == .highlight ? 0.78 : 1
             context.saveGState()
@@ -411,28 +412,34 @@ enum TextMarkupDrawing {
             context.restoreGState()
         }
 
-        let textRect = rect.insetBy(dx: inset.left, dy: inset.top)
+        // Keep bleed outside the layout rect so descenders, side-bearings, and outline
+        // shadows aren't clipped by the bitmap or by `draw(with:)`.
+        let textRect = rect.insetBy(dx: inset.left + bleed, dy: inset.top + bleed)
         let attributed = attributedString(trimmed, mark: mark, fontSize: fontSize)
+        let drawOptions: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
         if background == .none {
             context.saveGState()
-            context.setShadow(offset: .zero, blur: max(2, fontSize * 0.12), color: outlineColor(for: mark.color).cgColor)
-            attributed.draw(with: textRect, options: [.usesLineFragmentOrigin], context: nil)
+            context.setShadow(offset: .zero, blur: outlineBlur(fontSize: fontSize), color: outlineColor(for: mark.color).cgColor)
+            attributed.draw(with: textRect, options: drawOptions, context: nil)
             context.restoreGState()
         }
-        attributed.draw(with: textRect, options: [.usesLineFragmentOrigin], context: nil)
+        attributed.draw(with: textRect, options: drawOptions, context: nil)
     }
 
     private static func measuredSize(text: String, mark: Markup, fontSize: CGFloat, maxWidth: CGFloat) -> CGSize {
         let inset = padding(background: mark.resolvedBackground, fontSize: fontSize)
-        let textMax = max(24, maxWidth - inset.left - inset.right)
+        let bleed = glyphBleed(fontSize: fontSize, background: mark.resolvedBackground)
+        let textMax = max(24, maxWidth - inset.left - inset.right - bleed * 2)
         let bounds = attributedString(text, mark: mark, fontSize: fontSize).boundingRect(
             with: CGSize(width: textMax, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             context: nil
         )
-        let width = min(maxWidth, ceil(bounds.width) + inset.left + inset.right + fontSize * 0.15)
-        let height = ceil(bounds.height) + inset.top + inset.bottom
-        return CGSize(width: width, height: height)
+        // `boundingRect` under-reports glyph overhang (script italics, descenders) and
+        // ignores the outline shadow, so pad width and height explicitly.
+        let width = min(maxWidth, ceil(bounds.width) + inset.left + inset.right + bleed * 2)
+        let height = ceil(bounds.height) + inset.top + inset.bottom + bleed * 2
+        return CGSize(width: max(width, fontSize), height: max(height, fontSize))
     }
 
     private static func attributedString(_ text: String, mark: Markup, fontSize: CGFloat) -> NSAttributedString {
@@ -455,6 +462,17 @@ enum TextMarkupDrawing {
         case .highlight, .solid:
             UIEdgeInsets(top: fontSize * 0.2, left: fontSize * 0.42, bottom: fontSize * 0.2, right: fontSize * 0.42)
         }
+    }
+
+    /// Extra margin past `boundingRect` for glyph overhang and optional outline shadow.
+    private static func glyphBleed(fontSize: CGFloat, background: TextBackgroundStyle) -> CGFloat {
+        let overhang = fontSize * 0.22
+        let shadow = background == .none ? outlineBlur(fontSize: fontSize) : 0
+        return overhang + shadow
+    }
+
+    private static func outlineBlur(fontSize: CGFloat) -> CGFloat {
+        max(2, fontSize * 0.12)
     }
 
     private static func outlineColor(for hex: UInt32) -> UIColor {
