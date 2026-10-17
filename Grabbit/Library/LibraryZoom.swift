@@ -62,7 +62,8 @@ enum LibraryGridMetrics {
     static let spacing = DesignTokens.Spacing.sm
 
     /// Where card `index` lands once its row is scrolled to the top of the viewport.
-    /// `viewport.width` already excludes the content margins, and `.scrollView` x starts after the leading margin.
+    /// `viewport.width` already excludes the content margins, and `.scrollView` starts inside them,
+    /// so y = 0 is already below the top margin.
     static func slotFrame(index: Int, columns: Int, viewport: LibraryScrollTracker.Viewport) -> CGRect {
         let columns = max(columns, 1)
         let usable = viewport.width - spacing * CGFloat(columns - 1)

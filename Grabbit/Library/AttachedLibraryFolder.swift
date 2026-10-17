@@ -48,7 +48,6 @@ enum AttachedLibraryFolder {
 
     nonisolated private static let nameKey = "attachedFolderDisplayName"
     nonisolated private static let tokenKey = "attachedFolderToken"
-    nonisolated private static let dismissedMarker = "\u{0}"
     nonisolated private static let importQueue = DispatchQueue(label: "ewew.design.Grabbit.attached-folder")
     nonisolated private static let mediaExtensions: Set<String> = ["png", "jpg", "jpeg", "heic", "gif", "webp", "mp4", "mov", "m4v"]
 
@@ -91,13 +90,54 @@ enum AttachedLibraryFolder {
     /// Keeps a removed library copy from being imported again on the next folder sync.
     nonisolated static func suppressReimport(of relativePath: String) {
         importQueue.sync {
+            dismissImportedCaptureOnQueue(localRelativePath: relativePath)
+        }
+    }
+
+    /// Creates the project folder in the attached directory.
+    nonisolated static func publishProject(named name: String) {
+        importQueue.sync {
+            publishProjectOnQueue(named: name)
+        }
+    }
+
+    /// Keeps a folder copy aligned with a local capture after it is assigned, renamed, or moved.
+    nonisolated static func syncLocalCapture(from oldPath: String, to newPath: String) {
+        importQueue.sync {
             var ledger = loadLedger()
-            let matches = ledger.items.filter { $0.value == relativePath }.map(\.key)
-            guard !matches.isEmpty else { return }
-            for key in matches {
-                ledger.items[key] = dismissedMarker
-            }
+            syncLocalCaptureOnQueue(from: oldPath, to: newPath, ledger: &ledger)
             saveLedger(ledger)
+        }
+    }
+
+    /// Deletes a folder copy Grabbit created. Leaves a file the user originally placed in the folder.
+    nonisolated static func removePublishedCapture(localRelativePath: String) {
+        importQueue.sync {
+            var ledger = loadLedger()
+            removePublishedCaptureOnQueue(localRelativePath: localRelativePath, ledger: &ledger)
+            saveLedger(ledger)
+        }
+    }
+
+    nonisolated static func renamePublishedProject(from oldName: String, to newName: String) {
+        importQueue.sync {
+            renamePublishedProjectOnQueue(from: oldName, to: newName)
+        }
+    }
+
+    /// Removes the attached project folder when nothing the user placed there remains.
+    nonisolated static func removePublishedProjectIfEmpty(named name: String) {
+        importQueue.sync {
+            removePublishedProjectIfEmptyOnQueue(named: name)
+        }
+    }
+
+    nonisolated static func mirrorLocalProjects() async {
+        await withCheckedContinuation { continuation in
+            importQueue.async {
+                mirrorLocalProjectsOnQueue()
+                continuation.resume()
+            }
         }
     }
 
@@ -172,8 +212,8 @@ enum AttachedLibraryFolder {
             }
 
             if let existing = ledger.items[sourceRelative] {
-                if existing == dismissedMarker { continue }
-                let existingURL = capturesRoot.appendingPathComponent(existing)
+                if existing.dismissed { continue }
+                let existingURL = capturesRoot.appendingPathComponent(existing.localPath)
                 if FileManager.default.fileExists(atPath: existingURL.path) { continue }
             }
 
@@ -200,7 +240,8 @@ enum AttachedLibraryFolder {
 
             let created = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
             let kind: LibraryEntry.Kind = ["mp4", "mov", "m4v"].contains(url.pathExtension.lowercased()) ? .recording : .screenshot
-            ledger.items[sourceRelative] = relativePath(of: destination, under: capturesRoot) ?? destination.lastPathComponent
+            let localPath = relativePath(of: destination, under: capturesRoot) ?? destination.lastPathComponent
+            ledger.items[sourceRelative] = FolderLink(localPath: localPath, origin: .imported)
             imported.append(ImportedFile(destination: destination, kind: kind, createdAt: created))
         }
 
@@ -253,9 +294,11 @@ enum AttachedLibraryFolder {
         return suffix
     }
 
-    nonisolated private static func uniqueURL(_ url: URL) -> URL {
+    nonisolated private static func uniqueURL(_ url: URL, excluding: URL? = nil) -> URL {
         let fileManager = FileManager.default
-        if !fileManager.fileExists(atPath: url.path) { return url }
+        if !fileManager.fileExists(atPath: url.path) || url.standardizedFileURL == excluding?.standardizedFileURL {
+            return url
+        }
         let base = url.deletingPathExtension().lastPathComponent
         let ext = url.pathExtension
         let folder = url.deletingLastPathComponent()
@@ -282,6 +325,411 @@ enum AttachedLibraryFolder {
     nonisolated private static func saveLedger(_ ledger: AttachedFolderLedger) {
         guard let data = try? JSONEncoder().encode(ledger) else { return }
         try? data.write(to: ledgerURL, options: .atomic)
+    }
+
+    nonisolated private static func publishProjectOnQueue(named name: String) {
+        guard !isReservedProject(name) else { return }
+        withAttachedRoot { root in
+            _ = projectDirectory(named: name, in: root, create: true)
+        }
+    }
+
+    nonisolated private static func mirrorLocalProjectsOnQueue() {
+        let capturesRoot = AppGroupInbox.capturesRoot
+        guard let children = try? FileManager.default.contentsOfDirectory(
+            at: capturesRoot,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        var ledger = loadLedger()
+        withAttachedRoot { root in
+            for url in children {
+                let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+                guard isDirectory else { continue }
+                let name = url.lastPathComponent
+                guard !isReservedProject(name) else { continue }
+                _ = projectDirectory(named: name, in: root, create: true)
+                exportUnlinkedFiles(inProject: name, root: root, ledger: &ledger)
+            }
+        }
+        saveLedger(ledger)
+    }
+
+    nonisolated private static func syncLocalCaptureOnQueue(
+        from oldPath: String,
+        to newPath: String,
+        ledger: inout AttachedFolderLedger
+    ) {
+        let keys = ledger.items.keys.filter { key in
+            guard let link = ledger.items[key], !link.dismissed else { return false }
+            return link.localPath == oldPath || link.localPath == newPath
+        }
+
+        if keys.contains(where: { ledger.items[$0]?.origin == .imported }) {
+            for key in keys {
+                guard var link = ledger.items[key] else { continue }
+                if link.origin == .imported {
+                    link.localPath = newPath
+                    ledger.items[key] = link
+                }
+            }
+            withAttachedRoot { root in
+                for key in keys {
+                    guard ledger.items[key]?.origin == .exported else { continue }
+                    let remote = root.appendingPathComponent(key)
+                    if FileManager.default.fileExists(atPath: remote.path) {
+                        try? coordinatedRemove(remote)
+                    }
+                    ledger.items.removeValue(forKey: key)
+                }
+            }
+            return
+        }
+
+        guard let project = projectName(inLocalPath: newPath) else {
+            var opened = false
+            withAttachedRoot { root in
+                opened = true
+                for key in keys {
+                    let remote = root.appendingPathComponent(key)
+                    if FileManager.default.fileExists(atPath: remote.path) {
+                        guard (try? coordinatedRemove(remote)) != nil else {
+                            ledger.items[key] = .dismissed
+                            continue
+                        }
+                    }
+                    ledger.items.removeValue(forKey: key)
+                }
+            }
+            if !opened {
+                for key in keys where ledger.items[key]?.dismissed == false {
+                    ledger.items[key] = .dismissed
+                }
+            }
+            return
+        }
+
+        let filename = URL(fileURLWithPath: newPath).lastPathComponent
+        let localURL = AppGroupInbox.capturesRoot.appendingPathComponent(newPath)
+        guard FileManager.default.fileExists(atPath: localURL.path) else { return }
+
+        withAttachedRoot { root in
+            guard let folder = projectDirectory(named: project, in: root, create: true) else { return }
+            if let exportedKey = keys.first(where: { ledger.items[$0]?.origin == .exported }) {
+                let current = root.appendingPathComponent(exportedKey)
+                let desired = folder.appendingPathComponent(filename)
+                if current.standardizedFileURL != desired.standardizedFileURL {
+                    let destination = uniqueURL(desired, excluding: current)
+                    do {
+                        try coordinatedMove(from: current, to: destination)
+                        ledger.items.removeValue(forKey: exportedKey)
+                        let relative = relativePath(of: destination, under: root) ?? "\(folder.lastPathComponent)/\(destination.lastPathComponent)"
+                        ledger.items[relative] = FolderLink(localPath: newPath, origin: .exported)
+                    } catch {
+                        if var link = ledger.items[exportedKey] {
+                            link.localPath = newPath
+                            ledger.items[exportedKey] = link
+                        }
+                    }
+                } else if var link = ledger.items[exportedKey] {
+                    link.localPath = newPath
+                    ledger.items[exportedKey] = link
+                }
+            } else {
+                let destination = uniqueURL(folder.appendingPathComponent(filename))
+                do {
+                    try coordinatedExportCopy(from: localURL, to: destination)
+                    let relative = relativePath(of: destination, under: root) ?? "\(folder.lastPathComponent)/\(destination.lastPathComponent)"
+                    ledger.items[relative] = FolderLink(localPath: newPath, origin: .exported)
+                } catch {
+                    return
+                }
+            }
+        }
+    }
+
+    nonisolated private static func removePublishedCaptureOnQueue(
+        localRelativePath: String,
+        ledger: inout AttachedFolderLedger
+    ) {
+        let keys = ledger.items.keys.filter { ledger.items[$0]?.localPath == localRelativePath }
+        var opened = false
+        withAttachedRoot { root in
+            opened = true
+            for key in keys {
+                guard let link = ledger.items[key], !link.dismissed, link.origin == .exported else { continue }
+                let remote = root.appendingPathComponent(key)
+                if FileManager.default.fileExists(atPath: remote.path) {
+                    guard (try? coordinatedRemove(remote)) != nil else {
+                        ledger.items[key] = .dismissed
+                        continue
+                    }
+                }
+                ledger.items.removeValue(forKey: key)
+            }
+        }
+        if !opened {
+            for key in keys where ledger.items[key]?.origin == .exported && ledger.items[key]?.dismissed == false {
+                ledger.items[key] = .dismissed
+            }
+        }
+        dismissImportedCaptureOnQueue(localRelativePath: localRelativePath, ledger: &ledger)
+    }
+
+    nonisolated private static func dismissImportedCaptureOnQueue(localRelativePath: String) {
+        var ledger = loadLedger()
+        dismissImportedCaptureOnQueue(localRelativePath: localRelativePath, ledger: &ledger)
+        saveLedger(ledger)
+    }
+
+    nonisolated private static func dismissImportedCaptureOnQueue(
+        localRelativePath: String,
+        ledger: inout AttachedFolderLedger
+    ) {
+        for key in ledger.items.keys {
+            guard let link = ledger.items[key], !link.dismissed, link.origin == .imported else { continue }
+            guard link.localPath == localRelativePath else { continue }
+            ledger.items[key] = .dismissed
+        }
+    }
+
+    nonisolated private static func renamePublishedProjectOnQueue(from oldName: String, to newName: String) {
+        guard oldName != newName else { return }
+        guard !isReservedProject(oldName), !isReservedProject(newName) else { return }
+        var ledger = loadLedger()
+        var renamedRemote = false
+        withAttachedRoot { root in
+            renamedRemote = renameRemoteProjectFolder(from: oldName, to: newName, root: root)
+        }
+        rewriteProject(in: &ledger, from: oldName, to: newName, rewriteKeys: renamedRemote)
+        withAttachedRoot { root in
+            exportUnlinkedFiles(inProject: newName, root: root, ledger: &ledger)
+        }
+        saveLedger(ledger)
+    }
+
+    nonisolated private static func removePublishedProjectIfEmptyOnQueue(named name: String) {
+        guard !isReservedProject(name) else { return }
+        withAttachedRoot { root in
+            guard let folder = immediateChild(named: name, in: root) else { return }
+            let contents = try? FileManager.default.contentsOfDirectory(
+                at: folder,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            )
+            guard contents?.isEmpty == true else { return }
+            try? coordinatedRemove(folder)
+        }
+    }
+
+    nonisolated private static func renameRemoteProjectFolder(from oldName: String, to newName: String, root: URL) -> Bool {
+        guard let source = immediateChild(named: oldName, in: root) else {
+            _ = projectDirectory(named: newName, in: root, create: true)
+            return false
+        }
+        let destination = root.appendingPathComponent(newName, isDirectory: true)
+        if source.standardizedFileURL == destination.standardizedFileURL { return true }
+        let caseOnly = source.lastPathComponent.caseInsensitiveCompare(newName) == .orderedSame
+        do {
+            if caseOnly {
+                let temporary = root.appendingPathComponent(".\(UUID().uuidString)", isDirectory: true)
+                try coordinatedMove(from: source, to: temporary)
+                try coordinatedMove(from: temporary, to: destination)
+            } else if !FileManager.default.fileExists(atPath: destination.path) {
+                try coordinatedMove(from: source, to: destination)
+            } else {
+                return false
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    nonisolated private static func rewriteProject(
+        in ledger: inout AttachedFolderLedger,
+        from oldName: String,
+        to newName: String,
+        rewriteKeys: Bool
+    ) {
+        var updated: [String: FolderLink] = [:]
+        for (key, var link) in ledger.items {
+            var newKey = key
+            if rewriteKeys, let rest = pathSuffix(key, afterProject: oldName) {
+                newKey = "\(newName)/\(rest)"
+            }
+            if !link.localPath.isEmpty, let rest = pathSuffix(link.localPath, afterProject: oldName) {
+                link.localPath = "\(newName)/\(rest)"
+            }
+            if updated[newKey] == nil || updated[newKey]?.dismissed == true {
+                updated[newKey] = link
+            }
+        }
+        ledger.items = updated
+    }
+
+    nonisolated private static func exportUnlinkedFiles(
+        inProject name: String,
+        root: URL,
+        ledger: inout AttachedFolderLedger
+    ) {
+        guard !isReservedProject(name) else { return }
+        let directory = AppGroupInbox.capturesRoot.appendingPathComponent(name, isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        guard let folder = projectDirectory(named: name, in: root, create: true) else { return }
+        var linked = Set(ledger.items.values.filter { !$0.dismissed }.map(\.localPath))
+        for file in files {
+            let isDirectory = (try? file.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+            guard !isDirectory else { continue }
+            guard mediaExtensions.contains(file.pathExtension.lowercased()) else { continue }
+            guard let localRelative = relativePath(of: file, under: AppGroupInbox.capturesRoot) else { continue }
+            guard !linked.contains(localRelative) else { continue }
+            let destination = uniqueURL(folder.appendingPathComponent(file.lastPathComponent))
+            do {
+                try coordinatedExportCopy(from: file, to: destination)
+            } catch {
+                continue
+            }
+            let remoteRelative = relativePath(of: destination, under: root) ?? "\(folder.lastPathComponent)/\(destination.lastPathComponent)"
+            ledger.items[remoteRelative] = FolderLink(localPath: localRelative, origin: .exported)
+            linked.insert(localRelative)
+        }
+    }
+
+    nonisolated private static func pathSuffix(_ path: String, afterProject project: String) -> String? {
+        let parts = path.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2, parts[0].caseInsensitiveCompare(project) == .orderedSame else { return nil }
+        return parts[1]
+    }
+
+    nonisolated private static func projectName(inLocalPath path: String) -> String? {
+        let parts = path.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2, !parts[0].isEmpty else { return nil }
+        guard !isReservedProject(parts[0]) else { return nil }
+        return parts[0]
+    }
+
+    nonisolated private static func isReservedProject(_ name: String) -> Bool {
+        let reserved = ["Inbox", "Thumbnails", "Originals", PhotoScreenshotAlbum.projectName]
+        return reserved.contains { $0.caseInsensitiveCompare(name) == .orderedSame }
+    }
+
+    nonisolated private static func immediateChild(named name: String, in root: URL) -> URL? {
+        let children = try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        )
+        return children?.first { url in
+            let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+            return isDirectory && url.lastPathComponent.caseInsensitiveCompare(name) == .orderedSame
+        }
+    }
+
+    nonisolated private static func projectDirectory(named name: String, in root: URL, create: Bool) -> URL? {
+        if let existing = immediateChild(named: name, in: root) { return existing }
+        guard create else { return nil }
+        let url = root.appendingPathComponent(name, isDirectory: true)
+        do {
+            try coordinatedCreateDirectory(url)
+            return url
+        } catch {
+            return nil
+        }
+    }
+
+    nonisolated private static func withAttachedRoot(_ body: (URL) -> Void) {
+        guard let data = try? Data(contentsOf: bookmarkURL) else { return }
+        var isStale = false
+        guard let root = try? URL(
+            resolvingBookmarkData: data,
+            options: [],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) else { return }
+        let accessing = root.startAccessingSecurityScopedResource()
+        defer { if accessing { root.stopAccessingSecurityScopedResource() } }
+        if isStale, let refreshed = try? root.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            try? refreshed.write(to: bookmarkURL, options: .atomic)
+        }
+        body(root)
+    }
+
+    nonisolated private static func coordinatedExportCopy(from source: URL, to destination: URL) throws {
+        var coordinationError: NSError?
+        var copyError: Error?
+        NSFileCoordinator().coordinate(
+            readingItemAt: source,
+            options: .withoutChanges,
+            writingItemAt: destination,
+            options: .forReplacing,
+            error: &coordinationError
+        ) { readURL, writeURL in
+            do {
+                try FileManager.default.copyItem(at: readURL, to: writeURL)
+            } catch {
+                copyError = error
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        if let copyError { throw copyError }
+    }
+
+    nonisolated private static func coordinatedMove(from source: URL, to destination: URL) throws {
+        var coordinationError: NSError?
+        var moveError: Error?
+        let parent = destination.deletingLastPathComponent()
+        NSFileCoordinator().coordinate(
+            writingItemAt: source,
+            options: .forMoving,
+            writingItemAt: parent,
+            options: .forMerging,
+            error: &coordinationError
+        ) { sourceURL, parentURL in
+            let target = parentURL.appendingPathComponent(destination.lastPathComponent)
+            do {
+                try FileManager.default.moveItem(at: sourceURL, to: target)
+            } catch {
+                moveError = error
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        if let moveError { throw moveError }
+    }
+
+    nonisolated private static func coordinatedRemove(_ url: URL) throws {
+        var coordinationError: NSError?
+        var removeError: Error?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &coordinationError) { coordinatedURL in
+            do {
+                try FileManager.default.removeItem(at: coordinatedURL)
+            } catch {
+                removeError = error
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        if let removeError { throw removeError }
+    }
+
+    nonisolated private static func coordinatedCreateDirectory(_ url: URL) throws {
+        var coordinationError: NSError?
+        var createError: Error?
+        let parent = url.deletingLastPathComponent()
+        NSFileCoordinator().coordinate(writingItemAt: parent, options: .forMerging, error: &coordinationError) { parentURL in
+            let target = parentURL.appendingPathComponent(url.lastPathComponent, isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+            } catch {
+                createError = error
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        if let createError { throw createError }
     }
 
     nonisolated private static var bookmarkURL: URL {
@@ -311,7 +759,59 @@ enum AttachedLibraryFolder {
 
 private nonisolated struct AttachedFolderLedger: Codable, Sendable {
     var folderToken: String
-    var items: [String: String]
+    var items: [String: FolderLink]
+}
+
+private nonisolated enum FolderOrigin: String, Codable, Sendable {
+    case imported
+    case exported
+}
+
+private nonisolated struct FolderLink: Codable, Sendable, Equatable {
+    var localPath: String
+    var origin: FolderOrigin
+    var dismissed: Bool
+
+    static let dismissed = FolderLink(localPath: "", origin: .imported, dismissed: true)
+
+    init(localPath: String, origin: FolderOrigin, dismissed: Bool = false) {
+        self.localPath = localPath
+        self.origin = origin
+        self.dismissed = dismissed
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case localPath
+        case origin
+        case dismissed
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(), let raw = try? single.decode(String.self) {
+            if raw == "\u{0}" {
+                self.init(localPath: "", origin: .imported, dismissed: true)
+            } else {
+                self.init(localPath: raw, origin: .imported)
+            }
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let localPath = try container.decode(String.self, forKey: .localPath)
+        let origin = try container.decodeIfPresent(FolderOrigin.self, forKey: .origin) ?? .imported
+        let dismissed = try container.decodeIfPresent(Bool.self, forKey: .dismissed) ?? false
+        self.init(localPath: localPath, origin: origin, dismissed: dismissed)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        if dismissed {
+            var single = encoder.singleValueContainer()
+            try single.encode("\u{0}")
+            return
+        }
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(localPath, forKey: .localPath)
+        try container.encode(origin, forKey: .origin)
+    }
 }
 
 private var pickerDelegateKey: UInt8 = 0

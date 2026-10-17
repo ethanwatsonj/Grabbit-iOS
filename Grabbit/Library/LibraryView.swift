@@ -34,8 +34,8 @@ struct LibraryView: View {
     @State private var zoomAnimating = false
     /// True only while springing back, so the column change itself is never animated.
     @State private var zoomSettling = false
-    /// Magnification at the last step, so one long pinch can step more than once.
-    @State private var pinchBaseline: CGFloat = 1
+    /// Set after this pinch changes density. Another step needs a new pinch.
+    @State private var pinchLocked = false
     /// Rubber band when pinching past 1-up or 3-up.
     @State private var edgeStretch: CGFloat = 1
     @State private var showNewProject = false
@@ -75,7 +75,7 @@ struct LibraryView: View {
             } else {
                 libraryScrollBehavior(
                     ScrollView(.vertical) {
-                        captureGrid
+                        captureContent
                     }
                 )
             }
@@ -111,7 +111,8 @@ struct LibraryView: View {
         }
         .background {
             Rectangle()
-                .fill(.ultraThinMaterial)
+                .fill(.thinMaterial)
+                .overlay(DesignTokens.Color.background.opacity(0.62))
                 .ignoresSafeArea(edges: .top)
         }
     }
@@ -128,7 +129,7 @@ struct LibraryView: View {
                     )
                     .containerRelativeFrame(.vertical)
                 } else {
-                    captureGrid
+                    captureContent
                 }
             }
         )
@@ -137,7 +138,8 @@ struct LibraryView: View {
     /// Scroll position, pinch, and visibility tracking shared by both header styles.
     private func libraryScrollBehavior(_ scroll: some View) -> some View {
         scroll
-            .contentMargins(.horizontal, LibraryGridMetrics.margin, for: .scrollContent)
+            // Top margin stays when a row is scrolled to the top, so a zoom lands with space above the card.
+            .contentMargins(.top.union(.horizontal), LibraryGridMetrics.margin, for: .scrollContent)
             .scrollPosition($scrollPosition)
             .onScrollGeometryChange(for: LibraryScrollTracker.Viewport.self) { geometry in
                 LibraryScrollTracker.Viewport(
@@ -159,6 +161,12 @@ struct LibraryView: View {
             .libraryZoom(zoom, pivot: zoomPivot, animation: zoomSpring)
             .scaleEffect(edgeStretch, anchor: .top)
             .simultaneousGesture(pinchToChangeDensity)
+            .onChange(of: experiments.libraryLayout) { _, layout in
+                zoom = nil
+                zoomFocusID = nil
+                edgeStretch = 1
+                pinchLocked = layout == .list
+            }
             .onChange(of: projectFilter) { _, _ in
                 zoom = nil
                 zoomFocusID = nil
@@ -171,6 +179,147 @@ struct LibraryView: View {
             }
             .onAppear(perform: warmNearbyThumbnails)
             .sensoryFeedback(.selection, trigger: density)
+    }
+
+    @ViewBuilder
+    private var captureContent: some View {
+        if experiments.libraryLayout == .list {
+            captureRows
+        } else {
+            captureGrid
+        }
+    }
+
+    private var captureRows: some View {
+        LazyVStack(spacing: 0) {
+            ForEach(visibleEntries) { entry in
+                captureListRow(entry)
+                    .id(entry.id)
+                    .onAppear { tracker.cardAppeared(entry.id) }
+                    .onDisappear { tracker.cardDisappeared(entry.id) }
+            }
+        }
+        .scrollTargetLayout()
+        .padding(.bottom, libraryBottomContentInset)
+    }
+
+    private func captureListRow(_ entry: LibraryEntry) -> some View {
+        let selected = isSelecting && selectedIDs.contains(entry.id)
+        let project = entry.projectTag?.name
+        return HStack(spacing: DesignTokens.Spacing.md) {
+            listThumbnail(entry)
+                .overlay {
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.sm, style: .continuous)
+                        .fill(.white.opacity(selected ? 0.28 : 0))
+                        .allowsHitTesting(false)
+                }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(project ?? "No project")
+                    .font(DesignTokens.Typography.font(size: 15, weight: .semibold))
+                    .foregroundStyle(project == nil ? DesignTokens.Color.textSecondary : DesignTokens.Color.textPrimary)
+                    .lineLimit(1)
+                Text(entry.displayName)
+                    .font(DesignTokens.Typography.font(size: 13, weight: .regular))
+                    .foregroundStyle(DesignTokens.Color.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+
+            if isSelecting {
+                selectionBadge
+                    .opacity(selected ? 1 : 0)
+                    .accessibilityHidden(!selected)
+            } else {
+                Button {
+                    organizeSession = OrganizeSession(entryIDs: [entry.id])
+                } label: {
+                    Text("Tidy")
+                        .font(DesignTokens.Typography.font(size: 13, weight: .semibold))
+                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                        .padding(.horizontal, DesignTokens.Spacing.md)
+                        .frame(minHeight: 32)
+                        .background(
+                            DesignTokens.Color.surface,
+                            in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
+                        )
+                        .overlay {
+                            RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
+                                .strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
+                        }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Tidy")
+
+                Button {
+                    annotateID = entry.id
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(DesignTokens.Color.textSecondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Annotate")
+            }
+        }
+        .padding(.vertical, DesignTokens.Spacing.sm)
+        .frame(minHeight: 72)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if isSelecting {
+                toggleSelection(entry.id)
+            }
+        }
+        .contextMenu {
+            if !isSelecting {
+                Button("Tidy") { organizeSession = OrganizeSession(entryIDs: [entry.id]) }
+                Button("Rename") {
+                    renameTarget = entry
+                    renameText = entry.displayName
+                }
+                Button("Add tag") {
+                    tagTarget = entry
+                    tagText = ""
+                }
+                if let project = entry.projectTag {
+                    Button("Remove project", role: .destructive) {
+                        library.removeTag(id: entry.id, tagID: project.id)
+                    }
+                }
+                Button("Delete", role: .destructive) {
+                    library.delete(id: entry.id)
+                }
+            }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(DesignTokens.Color.separator)
+                .frame(height: 1)
+        }
+    }
+
+    private func listThumbnail(_ entry: LibraryEntry) -> some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.sm, style: .continuous)
+        let image = entry.thumbnailURL.flatMap { ThumbnailCache.image(at: $0) }
+        return ZStack {
+            shape.fill(DesignTokens.Color.separator)
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .interpolation(.medium)
+                    .scaledToFill()
+            } else {
+                Image(systemName: entry.isRecording ? "video" : "photo")
+                    .foregroundStyle(DesignTokens.Color.textSecondary)
+            }
+        }
+        .frame(width: 56, height: 56)
+        .clipShape(shape)
+        .contentShape(shape)
+        .accessibilityHidden(true)
     }
 
     private var captureGrid: some View {
@@ -193,7 +342,7 @@ struct LibraryView: View {
         .scrollTargetLayout()
         // A fresh grid per density: cached cells from the old column count otherwise linger at stale slots mid-zoom.
         .id(density)
-        .padding(.vertical, LibraryGridMetrics.spacing)
+        .padding(.bottom, LibraryGridMetrics.spacing)
         // Reserve space with padding (not safeAreaInset) so select / organize bar never resizes the scroll view.
         .padding(.bottom, libraryBottomContentInset)
     }
@@ -590,10 +739,11 @@ struct LibraryView: View {
     private var pinchToChangeDensity: some Gesture {
         MagnifyGesture()
             .onChanged { value in
-                let ratio = value.magnification / pinchBaseline
+                guard experiments.libraryLayout == .grid, !pinchLocked else { return }
+                let ratio = value.magnification
                 if let next = density.stepped(byMagnification: ratio) {
                     guard !zoomAnimating else { return }
-                    pinchBaseline = value.magnification
+                    pinchLocked = true
                     edgeStretch = 1
                     step(to: next)
                 } else if !zoomAnimating {
@@ -601,7 +751,7 @@ struct LibraryView: View {
                 }
             }
             .onEnded { _ in
-                pinchBaseline = 1
+                pinchLocked = false
                 if edgeStretch != 1 {
                     withAnimation(LibraryMotion.edge) {
                         edgeStretch = 1
@@ -610,7 +760,7 @@ struct LibraryView: View {
             }
     }
 
-    /// The focus card's row lands at the top, then the grid springs from the focus card's old frame to its new slot.
+    /// The focus card's row lands just below the top margin, then the grid springs from the focus card's old frame to its new slot.
     private func step(to next: LibraryDensity) {
         let entries = visibleEntries
         let focus = focusCard(in: entries)
@@ -734,12 +884,21 @@ struct LibraryView: View {
             .map(\.fileURL)
     }
 
+    private var organizeBarFill: AnyShapeStyle {
+        if experiments.libraryHeaderStyle == .glass {
+            AnyShapeStyle(.ultraThinMaterial)
+        } else {
+            AnyShapeStyle(DesignTokens.Color.background)
+        }
+    }
+
     private var organizeBar: some View {
         ZStack {
             Text("\(selectedIDs.count) selected")
-                .font(DesignTokens.Typography.body)
+                .font(DesignTokens.Typography.title)
                 .foregroundStyle(DesignTokens.Color.textSecondary)
                 .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .center)
 
             HStack(spacing: DesignTokens.Spacing.md) {
                 ShareLink(items: selectedFileURLs) {
@@ -761,7 +920,11 @@ struct LibraryView: View {
         .padding(.horizontal, DesignTokens.Spacing.md)
         .padding(.top, DesignTokens.Spacing.sm)
         .padding(.bottom, DesignTokens.Spacing.sm + bottomSafeInset)
-        .background(.ultraThinMaterial.ignoresSafeArea(edges: .bottom))
+        .background {
+            Rectangle()
+                .fill(organizeBarFill)
+                .ignoresSafeArea(edges: .bottom)
+        }
     }
 
     private func toggleSelection(_ id: UUID) {

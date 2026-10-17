@@ -5,6 +5,20 @@
 
 import SwiftUI
 
+enum LibraryLayout: String, CaseIterable, Identifiable {
+    case grid
+    case list
+
+    var id: String { rawValue }
+
+    var settingsLabel: String {
+        switch self {
+        case .grid: return "Grid"
+        case .list: return "List"
+        }
+    }
+}
+
 enum LibraryHeaderStyle: String, CaseIterable, Identifiable {
     case solid
     case glass
@@ -57,6 +71,7 @@ final class ExperimentSettings: ObservableObject {
 
     private static let tidyModeKey = "experimentTidyMode"
     private static let libraryHeaderStyleKey = "experimentLibraryHeaderStyle"
+    private static let libraryLayoutKey = "experimentLibraryLayout"
     private static let imageToolbarModeKey = "experimentImageToolbarMode"
 
     @Published var tidyMode: TidyMode {
@@ -71,6 +86,12 @@ final class ExperimentSettings: ObservableObject {
         }
     }
 
+    @Published var libraryLayout: LibraryLayout {
+        didSet {
+            UserDefaults.standard.set(libraryLayout.rawValue, forKey: Self.libraryLayoutKey)
+        }
+    }
+
     @Published var imageToolbarMode: ImageToolbarMode {
         didSet {
             UserDefaults.standard.set(imageToolbarMode.rawValue, forKey: Self.imageToolbarModeKey)
@@ -82,6 +103,8 @@ final class ExperimentSettings: ObservableObject {
         tidyMode = TidyMode(rawValue: raw ?? "") ?? .manual
         let header = UserDefaults.standard.string(forKey: Self.libraryHeaderStyleKey)
         libraryHeaderStyle = LibraryHeaderStyle(rawValue: header ?? "") ?? .solid
+        let layout = UserDefaults.standard.string(forKey: Self.libraryLayoutKey)
+        libraryLayout = LibraryLayout(rawValue: layout ?? "") ?? .grid
         let toolbar = UserDefaults.standard.string(forKey: Self.imageToolbarModeKey)
         imageToolbarMode = ImageToolbarMode(rawValue: toolbar ?? "") ?? .activate
     }

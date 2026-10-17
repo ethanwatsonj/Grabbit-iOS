@@ -208,6 +208,9 @@ final class LibraryStore: ObservableObject {
             let report = await AttachedLibraryFolder.importNewFiles()
             guard generation == attachedRefreshGeneration else { return }
             registerImportedFiles(report.files)
+            guard generation == attachedRefreshGeneration else { return }
+            await AttachedLibraryFolder.mirrorLocalProjects()
+            guard generation == attachedRefreshGeneration else { return }
             attachedFolderName = report.folderName ?? AttachedLibraryFolder.displayName
             attachedFolderStatus = report.summary
             attachedRefreshInFlight = false
@@ -239,6 +242,7 @@ final class LibraryStore: ObservableObject {
         } catch {
             return nil
         }
+        AttachedLibraryFolder.publishProject(named: project)
         projectCatalogRevision += 1
         return project
     }
@@ -401,6 +405,7 @@ final class LibraryStore: ObservableObject {
         guard let index = stored.firstIndex(where: { $0.id == id }) else { return false }
         let cleaned = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return false }
+        let previousPath = stored[index].path
         let currentURL = AppGroupInbox.capturesRoot.appendingPathComponent(stored[index].path)
         let ext = currentURL.pathExtension
         let base = cleaned.replacingOccurrences(of: "/", with: "-")
@@ -414,6 +419,9 @@ final class LibraryStore: ObservableObject {
             stored[index].path = Self.relativePath(of: newURL)
         }
         stored[index].customName = newURL.deletingPathExtension().lastPathComponent
+        if stored[index].path != previousPath {
+            AttachedLibraryFolder.syncLocalCapture(from: previousPath, to: stored[index].path)
+        }
         persist()
         publish()
         return true
@@ -421,6 +429,7 @@ final class LibraryStore: ObservableObject {
 
     func setProject(id: UUID, name rawName: String?) -> Bool {
         guard let index = stored.firstIndex(where: { $0.id == id }) else { return false }
+        let previousPath = stored[index].path
         var tags = stored[index].tags.filter { $0.kind != .project }
         let fileURL = AppGroupInbox.capturesRoot.appendingPathComponent(stored[index].path)
         let root = AppGroupInbox.capturesRoot.standardizedFileURL
@@ -451,6 +460,7 @@ final class LibraryStore: ObservableObject {
         }
 
         stored[index].tags = CaptureTag.sorted(tags)
+        AttachedLibraryFolder.syncLocalCapture(from: previousPath, to: stored[index].path)
         persist()
         publish()
         return true
@@ -473,7 +483,7 @@ final class LibraryStore: ObservableObject {
         guard let index = stored.firstIndex(where: { $0.id == id }) else { return }
         let item = stored.remove(at: index)
         PhotoScreenshotAlbum.suppressReimport(assetID: item.photoAssetID, relativePath: item.path)
-        AttachedLibraryFolder.suppressReimport(of: item.path)
+        AttachedLibraryFolder.removePublishedCapture(localRelativePath: item.path)
         let root = AppGroupInbox.capturesRoot
         try? FileManager.default.removeItem(at: root.appendingPathComponent(item.path))
         if let thumbnailPath = item.thumbnailPath {
@@ -532,6 +542,7 @@ final class LibraryStore: ObservableObject {
             try? FileManager.default.removeItem(at: directory)
         }
         CaptureDestinationMappingCache.shared.removeProductFolder(normalized)
+        AttachedLibraryFolder.removePublishedProjectIfEmpty(named: normalized)
         projectCatalogRevision += 1
         if memberIDs.isEmpty {
             persist()
@@ -586,6 +597,7 @@ final class LibraryStore: ObservableObject {
             }
         }
         CaptureDestinationMappingCache.shared.renameProductFolder(from: normalizedOld, to: normalizedNew)
+        AttachedLibraryFolder.renamePublishedProject(from: normalizedOld, to: normalizedNew)
         persist()
         publish()
         return true

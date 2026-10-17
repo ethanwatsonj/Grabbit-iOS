@@ -169,7 +169,7 @@ struct SettingsView: View {
                     .font(DesignTokens.Typography.caption)
                     .foregroundStyle(DesignTokens.Color.textSecondary)
             }
-            sectionFooter("Images and videos are copied into the library. The first folder level becomes a project. New files are picked up the next time you open Grabbit.")
+            sectionFooter("Images and videos are copied into the library. The first folder level becomes a project. New files are picked up the next time you open Grabbit. Projects you create, and the captures assigned to them, are copied back into this folder.")
         }
     }
 
@@ -246,12 +246,14 @@ struct SettingsView: View {
     }
 
     private func radioIndicator(selected: Bool) -> some View {
-        ZStack {
+        // One step darker than primary so the selected ring reads on the light settings surface.
+        let selectedColor = Color(hex: DesignTokens.Palette.blue[3])
+        return ZStack {
             Circle()
-                .fill(selected ? DesignTokens.Color.primary : Color.clear)
+                .fill(selected ? selectedColor : Color.clear)
             Circle()
                 .strokeBorder(
-                    selected ? DesignTokens.Color.primary : DesignTokens.Color.textSecondary.opacity(0.45),
+                    selected ? selectedColor : DesignTokens.Color.textSecondary.opacity(0.45),
                     lineWidth: 1.5
                 )
             if selected {
@@ -267,6 +269,13 @@ struct SettingsView: View {
     private var designSection: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
             sectionHeader("Design")
+            sectionHeader("Library layout")
+            ForEach(LibraryLayout.allCases) { layout in
+                optionRow(label: layout.settingsLabel, selected: experiments.libraryLayout == layout) {
+                    experiments.libraryLayout = layout
+                }
+            }
+            sectionFooter("List keeps a thumbnail, project, and file name on each row. Grid stays the default.")
             sectionHeader("Library header")
             ForEach(LibraryHeaderStyle.allCases) { style in
                 libraryHeaderRow(style)
