@@ -120,15 +120,15 @@ nonisolated enum OrganizeNaming {
         contentSubject: String?,
         project: String
     ) -> String? {
-        if let proposed = proposedName.flatMap({ sanitized($0) }),
+        if let proposed = proposedName.flatMap({ sanitizedFilename($0) }),
            isStrongFilenameSuggestion(proposed, project: project) {
             return proposed
         }
-        if let scene = sceneSubject.flatMap({ sanitized($0) }),
+        if let scene = sceneSubject.flatMap({ sanitizedFilename($0) }),
            isStrongFilenameSuggestion(scene, project: project) {
             return enrichedSceneFilename(scene: scene, project: project)
         }
-        if let scene = sceneSubject.flatMap({ sanitized($0) }),
+        if let scene = sceneSubject.flatMap({ sanitizedFilename($0) }),
            !filenameEchoesProject(scene, project: project),
            !OrganizeLabels.isRejectedOrganizeLabel(scene) {
             let enriched = enrichedSceneFilename(scene: scene, project: project)
@@ -136,15 +136,15 @@ nonisolated enum OrganizeNaming {
                 return enriched
             }
         }
-        if let content = contentSubject.flatMap({ sanitized($0) }),
+        if let content = contentSubject.flatMap({ sanitizedFilename($0) }),
            isStrongFilenameSuggestion(content, project: project) {
             return content
         }
-        if let scene = sceneSubject.flatMap({ sanitized($0) }),
+        if let scene = sceneSubject.flatMap({ sanitizedFilename($0) }),
            !filenameEchoesProject(scene, project: project),
            !OrganizeLabels.isRejectedOrganizeLabel(scene),
            let readable = readableProjectPhrase(project) {
-            let combined = sanitized("\(readable) \(scene)")
+            let combined = sanitizedFilename("\(readable) \(scene)")
             if let combined, isStrongFilenameSuggestion(combined, project: project) {
                 return combined
             }
@@ -396,6 +396,10 @@ nonisolated enum OrganizeNaming {
 
     private static func sanitized(_ raw: String?) -> String? {
         OrganizeLabels.sanitizedLabel(raw)
+    }
+
+    private static func sanitizedFilename(_ raw: String?) -> String? {
+        OrganizeLabels.sanitizedFilename(raw)
     }
 
     // MARK: - People vs product

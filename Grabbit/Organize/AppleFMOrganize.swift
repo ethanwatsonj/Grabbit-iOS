@@ -56,7 +56,9 @@ nonisolated enum AppleFMOrganize {
             that describes what the image or video still is about, written in your own words. \
             Never quote, copy, or lightly edit a line of text visible on the screen. OCR is \
             only a spelling hint. Ignore window chrome (sidebar, tabs, Agents, New Chat) \
-            unless that chrome is the subject. Do not return the folder name by itself.
+            unless that chrome is the subject. Do not return the folder name by itself. \
+            Never include the word Screenshot (or Screen Recording) in suggestedName — \
+            name the subject, not the capture medium.
             suggestedProject must be copied from the existing folder list only when the \
             capture clearly belongs there (same product or workspace, or People only for a \
             real person, face, or call). Otherwise leave suggestedProject empty. Never invent \
@@ -131,7 +133,7 @@ nonisolated enum AppleFMOrganize {
         }
         parts.append(color.name.capitalized)
         parts.append("Splash Art")
-        let name = OrganizeLabels.sanitizedLabel(parts.joined(separator: " "))
+        let name = OrganizeLabels.sanitizedFilename(parts.joined(separator: " "))
         guard let name, OrganizeLabels.isStrongOrganizeFilename(name) else { return suggestion }
         return RenameSuggestion(suggestedName: name, suggestedProject: project, confidence: suggestion.confidence)
     }
@@ -240,7 +242,7 @@ nonisolated enum AppleFMOrganize {
         allowQuotedName: Bool = true
     ) -> RenameSuggestion? {
         let project = OrganizeLabels.sanitizedLabel(result.suggestedProject)
-        var name = OrganizeLabels.sanitizedLabel(result.suggestedName)
+        var name = OrganizeLabels.sanitizedFilename(result.suggestedName)
         if let candidate = name, isQuotedScreenText(candidate, ocrText: ocrText) {
             if allowQuotedName { return nil }
             name = nil
