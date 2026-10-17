@@ -140,6 +140,12 @@ struct VideoAnnotationView: View {
                             }
                             .accessibilityLabel("Redo")
                             .disabled(redoStack.isEmpty)
+                            if canDeleteSelected {
+                                Button(role: .destructive, action: deleteSelectedMark) {
+                                    Image(systemName: "trash")
+                                }
+                                .accessibilityLabel("Delete")
+                            }
                             Menu {
                                 Button(sharing ? "Sharing…" : "Share") {
                                     Task { await shareAnnotated() }
@@ -267,6 +273,18 @@ struct VideoAnnotationView: View {
 
     private var selectedMark: Markup? {
         marks.first { $0.id == selectedID }
+    }
+
+    private var canDeleteSelected: Bool {
+        guard let kind = selectedMark?.kind else { return false }
+        return kind == .text || kind == .zoom
+    }
+
+    private func deleteSelectedMark() {
+        guard canDeleteSelected, let id = selectedID else { return }
+        pushUndo()
+        marks.removeAll { $0.id == id }
+        selectedID = nil
     }
 
     private var activeZoomScale: CGFloat {
