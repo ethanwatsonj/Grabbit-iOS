@@ -193,7 +193,15 @@ struct LibraryView: View {
         // A fresh grid per density: cached cells from the old column count otherwise linger at stale slots mid-zoom.
         .id(density)
         .padding(.vertical, LibraryGridMetrics.spacing)
-        .padding(.bottom, showsDailyQueueButton ? 72 : 0)
+        // Reserve space with padding (not safeAreaInset) so select / organize bar never resizes the scroll view.
+        .padding(.bottom, libraryBottomContentInset)
+    }
+
+    /// Bottom clearance for the daily-queue chip or the select organize bar. Padding keeps scroll geometry stable.
+    private var libraryBottomContentInset: CGFloat {
+        if isSelecting { return 72 }
+        if showsDailyQueueButton { return 72 }
+        return 0
     }
 
     private var libraryChrome: some View {
@@ -212,13 +220,6 @@ struct LibraryView: View {
         }
             .background(DesignTokens.Color.background.ignoresSafeArea(edges: [.top, .bottom]))
             .toolbar(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if isSelecting, !selectedIDs.isEmpty {
-                    organizeBar
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: selectedIDs.isEmpty)
             .onGeometryChange(for: CGFloat.self) { proxy in
                 proxy.safeAreaInsets.bottom
             } action: { _, inset in
@@ -254,8 +255,15 @@ struct LibraryView: View {
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
+            .overlay(alignment: .bottom) {
+                if isSelecting, !selectedIDs.isEmpty {
+                    organizeBar
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
             .animation(.spring(response: 0.32, dampingFraction: 0.86), value: isSelecting)
             .animation(.spring(response: 0.32, dampingFraction: 0.86), value: showsDailyQueueButton)
+            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: selectedIDs.isEmpty)
             .photosPicker(
                 isPresented: $showMediaPicker,
                 selection: $mediaItems,
@@ -671,7 +679,7 @@ struct LibraryView: View {
     private var organizeBar: some View {
         ZStack {
             Text("\(selectedIDs.count) selected")
-                .font(DesignTokens.Typography.label)
+                .font(DesignTokens.Typography.body)
                 .foregroundStyle(DesignTokens.Color.textSecondary)
                 .lineLimit(1)
 
@@ -693,8 +701,9 @@ struct LibraryView: View {
             }
         }
         .padding(.horizontal, DesignTokens.Spacing.md)
-        .padding(.vertical, DesignTokens.Spacing.sm)
-        .background(.ultraThinMaterial)
+        .padding(.top, DesignTokens.Spacing.sm)
+        .padding(.bottom, DesignTokens.Spacing.sm + bottomSafeInset)
+        .background(.ultraThinMaterial.ignoresSafeArea(edges: .bottom))
     }
 
     private func toggleSelection(_ id: UUID) {
