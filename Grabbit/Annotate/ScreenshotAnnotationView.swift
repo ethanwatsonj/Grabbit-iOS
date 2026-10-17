@@ -166,6 +166,12 @@ struct ScreenshotAnnotationView: View {
                             }
                             .accessibilityLabel("Redo")
                             .disabled(redoStack.isEmpty)
+                            if canDeleteSelected {
+                                Button(role: .destructive, action: deleteSelectedMark) {
+                                    Image(systemName: "trash")
+                                }
+                                .accessibilityLabel("Delete")
+                            }
                             Menu {
                                 Button {
                                     Task { await shareAnnotated() }
@@ -513,8 +519,24 @@ struct ScreenshotAnnotationView: View {
         marks.first { $0.id == selectedID }
     }
 
+    private var canDeleteSelected: Bool {
+        guard let kind = selectedMark?.kind else { return false }
+        return kind == .text || kind == .emoji || kind == .spotlight
+    }
+
     private var canRevert: Bool {
         !marks.isEmpty || image !== originalImage || pendingCrop != nil
+    }
+
+    private func deleteSelectedMark() {
+        guard canDeleteSelected, let id = selectedID else { return }
+        pushUndo()
+        marks.removeAll { $0.id == id }
+        selectedID = nil
+        editingStickerID = nil
+        if showSpotlightSettings {
+            dismissSpotlightSettings()
+        }
     }
 
     private func load() {
