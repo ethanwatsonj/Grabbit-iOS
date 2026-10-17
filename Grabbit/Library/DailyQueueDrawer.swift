@@ -156,11 +156,40 @@ final class DailyQueueStore: ObservableObject {
     }
 }
 
+private enum DailyQueueLayout: String, CaseIterable, Identifiable {
+    case list
+    case grid
+
+    var id: String { rawValue }
+
+    var accessibilityLabel: String {
+        switch self {
+        case .list: return "List"
+        case .grid: return "Two per row"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .list: return "list.bullet"
+        case .grid: return "square.grid.2x2"
+        }
+    }
+}
+
 struct DailyQueueDrawer: View {
     @EnvironmentObject private var queue: DailyQueueStore
     var onClose: () -> Void
 
     @State private var contentHeight: CGFloat = 120
+    @State private var layout: DailyQueueLayout = .list
+
+    private var gridColumns: [GridItem] {
+        [
+            GridItem(.flexible(minimum: 0), spacing: DesignTokens.Spacing.md, alignment: .top),
+            GridItem(.flexible(minimum: 0), spacing: DesignTokens.Spacing.md, alignment: .top),
+        ]
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
@@ -169,13 +198,12 @@ struct DailyQueueDrawer: View {
                 allSet
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
-                        ForEach($queue.drafts) { $draft in
-                            DailyQueueRow(
-                                draft: $draft,
-                                onAccept: { accept(id: draft.id) },
-                                onDeny: { deny(id: draft.id) }
-                            )
+                    Group {
+                        switch layout {
+                        case .list:
+                            listContent
+                        case .grid:
+                            gridContent
                         }
                     }
                     .padding(.bottom, DesignTokens.Spacing.sm)
@@ -194,6 +222,9 @@ struct DailyQueueDrawer: View {
         .padding(.bottom, DesignTokens.Spacing.lg)
         .frame(maxWidth: .infinity, alignment: .top)
         .onPreferenceChange(DailyQueueContentHeightKey.self) { contentHeight = $0 }
+        .onChange(of: layout) { _, _ in
+            contentHeight = 120
+        }
         .background {
             UnevenRoundedRectangle(
                 topLeadingRadius: DesignTokens.Spacing.xl,
@@ -204,6 +235,32 @@ struct DailyQueueDrawer: View {
             )
             .fill(DesignTokens.Color.surface)
             .ignoresSafeArea(edges: .bottom)
+        }
+    }
+
+    private var listContent: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
+            ForEach($queue.drafts) { $draft in
+                DailyQueueRow(
+                    draft: $draft,
+                    layout: .list,
+                    onAccept: { accept(id: draft.id) },
+                    onDeny: { deny(id: draft.id) }
+                )
+            }
+        }
+    }
+
+    private var gridContent: some View {
+        LazyVGrid(columns: gridColumns, spacing: DesignTokens.Spacing.lg) {
+            ForEach($queue.drafts) { $draft in
+                DailyQueueRow(
+                    draft: $draft,
+                    layout: .grid,
+                    onAccept: { accept(id: draft.id) },
+                    onDeny: { deny(id: draft.id) }
+                )
+            }
         }
     }
 
@@ -236,6 +293,7 @@ struct DailyQueueDrawer: View {
                 .font(DesignTokens.Typography.title)
                 .foregroundStyle(DesignTokens.Color.textPrimary)
                 .lineLimit(1)
+                .padding(.horizontal, 88)
                 .frame(maxWidth: .infinity)
 
             HStack {
@@ -248,8 +306,24 @@ struct DailyQueueDrawer: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close")
                 Spacer(minLength: 0)
+                if !queue.isAllSet {
+                    layoutPicker
+                }
             }
         }
+    }
+
+    private var layoutPicker: some View {
+        Picker("Layout", selection: $layout) {
+            ForEach(DailyQueueLayout.allCases) { option in
+                Image(systemName: option.systemImage)
+                    .tag(option)
+                    .accessibilityLabel(option.accessibilityLabel)
+            }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 88)
+        .accessibilityLabel("Daily queue layout")
     }
 
     private func accept(id: UUID) {
@@ -270,6 +344,7 @@ struct DailyQueueDrawer: View {
 
 private struct DailyQueueRow: View {
     @Binding var draft: DailyQueueDraft
+    var layout: DailyQueueLayout
     var onAccept: () -> Void
     var onDeny: () -> Void
 
@@ -280,21 +355,14 @@ private struct DailyQueueRow: View {
         )
     }
 
+    private var isGrid: Bool { layout == .grid }
+
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-            HStack(alignment: .center, spacing: DesignTokens.Spacing.md) {
-                thumbnail
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(draft.existingName)
-                        .font(DesignTokens.Typography.body)
-                        .foregroundStyle(DesignTokens.Color.textPrimary)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Text("No project")
-                        .font(DesignTokens.Typography.caption)
-                        .foregroundStyle(DesignTokens.Color.textSecondary)
-                }
+            if isGrid {
+                gridHeader
+            } else {
+                listHeader
             }
 
             if draft.phase == .loading {
@@ -327,6 +395,37 @@ private struct DailyQueueRow: View {
         }
     }
 
+    private var listHeader: some View {
+        HStack(alignment: .center, spacing: DesignTokens.Spacing.md) {
+            thumbnail(size: 64)
+            identityLabels(lineLimit: 2)
+        }
+    }
+
+    private var gridHeader: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            thumbnail(size: nil)
+                .frame(maxWidth: .infinity)
+                .frame(height: 120)
+            identityLabels(lineLimit: 1)
+        }
+    }
+
+    private func identityLabels(lineLimit: Int) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(draft.existingName)
+                .font(isGrid ? DesignTokens.Typography.label : DesignTokens.Typography.body)
+                .foregroundStyle(DesignTokens.Color.textPrimary)
+                .lineLimit(lineLimit)
+                .truncationMode(.middle)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text("No project")
+                .font(DesignTokens.Typography.caption)
+                .foregroundStyle(DesignTokens.Color.textSecondary)
+                .lineLimit(1)
+        }
+    }
+
     private func decisionButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
@@ -343,7 +442,7 @@ private struct DailyQueueRow: View {
         .accessibilityLabel(label)
     }
 
-    private var thumbnail: some View {
+    private func thumbnail(size: CGFloat?) -> some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.sm, style: .continuous)
         let image = draft.thumbnailURL.flatMap { UIImage(contentsOfFile: $0.path) }
         return ZStack {
@@ -358,7 +457,8 @@ private struct DailyQueueRow: View {
                     .foregroundStyle(DesignTokens.Color.textSecondary)
             }
         }
-        .frame(width: 64, height: 64)
+        .frame(width: size, height: size)
+        .frame(maxWidth: size == nil ? .infinity : nil)
         .clipShape(shape)
         .accessibilityHidden(true)
     }
