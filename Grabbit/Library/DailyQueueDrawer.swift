@@ -55,9 +55,18 @@ final class DailyQueueStore: ObservableObject {
             confidence: draft.confidence == 0 ? 1 : draft.confidence
         )
         _ = library.apply(suggestion: suggestion, to: draft.id, fingerprint: draft.fingerprint)
+        tasks.removeValue(forKey: id)?.cancel()
         drafts.removeAll { $0.id == id }
         setAcceptedToday(acceptedToday + 1)
         return true
+    }
+
+    /// Drops a draft without saving so another candidate can fill the slot.
+    func deny(id: UUID) {
+        guard drafts.contains(where: { $0.id == id }) else { return }
+        tasks.removeValue(forKey: id)?.cancel()
+        drafts.removeAll { $0.id == id }
+        sync()
     }
 
     func queueMore() {
@@ -162,9 +171,11 @@ struct DailyQueueDrawer: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
                         ForEach($queue.drafts) { $draft in
-                            DailyQueueRow(draft: $draft) {
-                                accept(id: draft.id)
-                            }
+                            DailyQueueRow(
+                                draft: $draft,
+                                onAccept: { accept(id: draft.id) },
+                                onDeny: { deny(id: draft.id) }
+                            )
                         }
                     }
                     .padding(.bottom, DesignTokens.Spacing.sm)
@@ -183,7 +194,17 @@ struct DailyQueueDrawer: View {
         .padding(.bottom, DesignTokens.Spacing.lg)
         .frame(maxWidth: .infinity, alignment: .top)
         .onPreferenceChange(DailyQueueContentHeightKey.self) { contentHeight = $0 }
-        .background(DesignTokens.Color.surface.ignoresSafeArea(edges: .bottom))
+        .background {
+            UnevenRoundedRectangle(
+                topLeadingRadius: DesignTokens.Spacing.xl,
+                bottomLeadingRadius: 0,
+                bottomTrailingRadius: 0,
+                topTrailingRadius: DesignTokens.Spacing.xl,
+                style: .continuous
+            )
+            .fill(DesignTokens.Color.surface)
+            .ignoresSafeArea(edges: .bottom)
+        }
     }
 
     private var allSet: some View {
@@ -238,11 +259,19 @@ struct DailyQueueDrawer: View {
         }
         if accepted, queue.drafts.isEmpty, !queue.isAllSet { onClose() }
     }
+
+    private func deny(id: UUID) {
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.9)) {
+            queue.deny(id: id)
+        }
+        if queue.drafts.isEmpty, !queue.isAllSet { onClose() }
+    }
 }
 
 private struct DailyQueueRow: View {
     @Binding var draft: DailyQueueDraft
     var onAccept: () -> Void
+    var onDeny: () -> Void
 
     private var canAccept: Bool {
         draft.phase != .loading && (
@@ -281,20 +310,37 @@ private struct DailyQueueRow: View {
                 }
             }
 
-            HStack {
+            HStack(spacing: DesignTokens.Spacing.sm) {
                 Spacer(minLength: 0)
-                Button(action: onAccept) {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(DesignTokens.Color.textOnPrimary)
-                        .frame(width: 36, height: 36)
-                        .background(DesignTokens.Color.primary, in: Circle())
-                }
-                .buttonStyle(.plain)
+                decisionButton(
+                    systemName: "checkmark",
+                    label: "Save suggestion for \(draft.existingName)",
+                    action: onAccept
+                )
                 .disabled(!canAccept)
-                .accessibilityLabel("Save suggestion for \(draft.existingName)")
+                decisionButton(
+                    systemName: "xmark",
+                    label: "Dismiss suggestion for \(draft.existingName)",
+                    action: onDeny
+                )
             }
         }
+    }
+
+    private func decisionButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(DesignTokens.Color.textPrimary)
+                .frame(width: 36, height: 36)
+                .background(DesignTokens.Color.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
+                        .strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
 
     private var thumbnail: some View {
