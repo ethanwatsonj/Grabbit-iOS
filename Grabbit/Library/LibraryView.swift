@@ -477,15 +477,15 @@ struct LibraryView: View {
         .padding(.bottom, libraryBottomContentInset)
     }
 
-    /// Height of the select bar's buttons and padding, excluding the home indicator.
+    /// Height of the select bar. It sits above the home indicator and does not fill that inset.
     private var organizeBarHeight: CGFloat {
-        44 + DesignTokens.Spacing.sm * 2
+        44 + DesignTokens.Spacing.xs * 2
     }
 
     /// Extra scroll padding so the last row can clear the select bar or daily-queue chip.
-    /// The scroll view already draws through the home indicator, so that inset is added only while a bar covers it.
+    /// The scroll view already draws through the home indicator. Only the daily-queue chip covers that inset.
     private var libraryBottomContentInset: CGFloat {
-        if isSelecting, !selectedIDs.isEmpty { return organizeBarHeight + bottomSafeInset }
+        if isSelecting, !selectedIDs.isEmpty { return organizeBarHeight }
         if showsDailyQueueButton { return 72 + bottomSafeInset }
         return 0
     }
@@ -1110,12 +1110,8 @@ struct LibraryView: View {
             }
         }
         .padding(.horizontal, DesignTokens.Spacing.md)
-        .padding(.vertical, DesignTokens.Spacing.sm)
-        .background {
-            Rectangle()
-                .fill(organizeBarFill)
-                .ignoresSafeArea(edges: .bottom)
-        }
+        .padding(.vertical, DesignTokens.Spacing.xs)
+        .background(organizeBarFill)
     }
 
     private func toggleSelection(_ id: UUID) {
