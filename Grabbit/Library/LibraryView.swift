@@ -10,6 +10,8 @@ struct LibraryView: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var experiments: ExperimentSettings
     @State private var projectFilter: String?
+    /// Projects layout nest. `nil` at the root; empty string is "No project".
+    @State private var openedProjectID: String?
     @State private var showSettings = false
     @State private var organizeSession: OrganizeSession?
     @State private var isSelecting = false
@@ -46,8 +48,27 @@ struct LibraryView: View {
     @EnvironmentObject private var dailyQueue: DailyQueueStore
     @State private var showDailyQueue = false
 
+    private var isProjectsLayout: Bool {
+        experiments.libraryLayout == .projects
+    }
+
+    private var isProjectsRoot: Bool {
+        isProjectsLayout && openedProjectID == nil
+    }
+
+    private var projectBuckets: [LibraryProjectBucket] {
+        LibraryProjectBucket.buckets(from: library)
+    }
+
     private var visibleEntries: [LibraryEntry] {
-        library.entries(in: projectFilter)
+        if isProjectsLayout {
+            guard let openedProjectID else { return [] }
+            if openedProjectID.isEmpty {
+                return library.entries(in: nil).filter { $0.projectTag == nil }
+            }
+            return library.entries(in: openedProjectID)
+        }
+        return library.entries(in: projectFilter)
     }
 
     private var gridColumns: [GridItem] {
@@ -65,13 +86,11 @@ struct LibraryView: View {
 
     private var captureList: some View {
         VStack(spacing: 0) {
-            projectChips
-            if visibleEntries.isEmpty {
-                ContentUnavailableView(
-                    "No captures",
-                    systemImage: "photo.on.rectangle.angled",
-                    description: Text("Screenshots and recordings from the share sheet, screen recording, an attached folder, or the Photos Screenshots album show up here.")
-                )
+            if showsProjectChips {
+                projectChips
+            }
+            if libraryContentIsEmpty {
+                libraryEmptyState
             } else {
                 libraryScrollBehavior(
                     ScrollView(.vertical) {
@@ -84,30 +103,48 @@ struct LibraryView: View {
 
     private var libraryTopBar: some View {
         GrabbitTopBar(title: navigationTitle) {
-            Button {
-                showSettings = true
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(DesignTokens.Color.textPrimary)
-                    .frame(width: 44, height: 44)
+            if isProjectsLayout, openedProjectID != nil {
+                Button {
+                    closeOpenedProject()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Back")
+            } else {
+                Button {
+                    showSettings = true
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Settings")
             }
-            .accessibilityLabel("Settings")
         } trailing: {
-            Button(isSelecting ? "Cancel" : "Select", action: toggleSelecting)
-                .font(DesignTokens.Typography.font(size: 15, weight: .regular))
-                .foregroundStyle(DesignTokens.Color.textSecondary)
-                .padding(.trailing, DesignTokens.Spacing.md)
-                .frame(minHeight: 44)
-                .opacity(visibleEntries.isEmpty && !isSelecting ? 0.4 : 1)
-                .disabled(visibleEntries.isEmpty && !isSelecting)
+            if isProjectsRoot {
+                Color.clear.frame(width: 44, height: 44)
+            } else {
+                Button(isSelecting ? "Cancel" : "Select", action: toggleSelecting)
+                    .font(DesignTokens.Typography.font(size: 15, weight: .regular))
+                    .foregroundStyle(DesignTokens.Color.textSecondary)
+                    .padding(.trailing, DesignTokens.Spacing.md)
+                    .frame(minHeight: 44)
+                    .opacity(visibleEntries.isEmpty && !isSelecting ? 0.4 : 1)
+                    .disabled(visibleEntries.isEmpty && !isSelecting)
+            }
         }
     }
 
     private var glassHeader: some View {
         VStack(spacing: 0) {
             libraryTopBar
-            projectChips
+            if showsProjectChips {
+                projectChips
+            }
         }
         .background {
             Rectangle()
@@ -121,18 +158,40 @@ struct LibraryView: View {
     private var glassCaptureBase: some View {
         libraryScrollBehavior(
             ScrollView(.vertical) {
-                if visibleEntries.isEmpty {
-                    ContentUnavailableView(
-                        "No captures",
-                        systemImage: "photo.on.rectangle.angled",
-                        description: Text("Screenshots and recordings from the share sheet, screen recording, an attached folder, or the Photos Screenshots album show up here.")
-                    )
-                    .containerRelativeFrame(.vertical)
+                if libraryContentIsEmpty {
+                    libraryEmptyState
+                        .containerRelativeFrame(.vertical)
                 } else {
                     captureContent
                 }
             }
         )
+    }
+
+    private var showsProjectChips: Bool {
+        !isProjectsLayout
+    }
+
+    private var libraryContentIsEmpty: Bool {
+        if isProjectsRoot { return projectBuckets.isEmpty }
+        return visibleEntries.isEmpty
+    }
+
+    @ViewBuilder
+    private var libraryEmptyState: some View {
+        if isProjectsRoot {
+            ContentUnavailableView(
+                "No projects",
+                systemImage: "folder",
+                description: Text("Add a project or tidy captures into one to browse them here.")
+            )
+        } else {
+            ContentUnavailableView(
+                "No captures",
+                systemImage: "photo.on.rectangle.angled",
+                description: Text("Screenshots and recordings from the share sheet, screen recording, an attached folder, or the Photos Screenshots album show up here.")
+            )
+        }
     }
 
     /// Scroll position, pinch, and visibility tracking shared by both header styles.
@@ -166,7 +225,14 @@ struct LibraryView: View {
                 zoom = nil
                 zoomFocusID = nil
                 edgeStretch = 1
-                pinchLocked = layout == .list
+                pinchLocked = layout != .grid
+                if layout != .projects {
+                    openedProjectID = nil
+                }
+                if isSelecting {
+                    isSelecting = false
+                    selectedIDs.removeAll()
+                }
             }
             .onChange(of: projectFilter) { _, _ in
                 zoom = nil
@@ -184,10 +250,67 @@ struct LibraryView: View {
 
     @ViewBuilder
     private var captureContent: some View {
-        if experiments.libraryLayout == .list {
+        switch experiments.libraryLayout {
+        case .list:
             captureRows
-        } else {
+        case .projects:
+            if isProjectsRoot {
+                projectCards
+            } else {
+                captureGrid
+            }
+        case .grid:
             captureGrid
+        }
+    }
+
+    private var projectCards: some View {
+        LazyVStack(spacing: DesignTokens.Spacing.lg) {
+            ForEach(projectBuckets) { bucket in
+                LibraryProjectCard(bucket: bucket) {
+                    openProject(bucket)
+                }
+                .contextMenu {
+                    if !bucket.isUnfiled {
+                        Button("Rename project") {
+                            renameProjectFrom = bucket.title
+                            renameProjectText = bucket.title
+                        }
+                        Button("Delete project", role: .destructive) {
+                            requestDeleteProject(bucket.title)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.top, LibraryGridMetrics.spacing)
+        .padding(.bottom, libraryBottomContentInset)
+        .onAppear {
+            let urls = projectBuckets.flatMap(\.previews).compactMap(\.thumbnailURL)
+            ThumbnailCache.warm(urls)
+        }
+    }
+
+    private func openProject(_ bucket: LibraryProjectBucket) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            openedProjectID = bucket.id
+            scrollPosition.scrollTo(edge: .top)
+        }
+        warmNearbyThumbnails()
+    }
+
+    private func closeOpenedProject() {
+        if isSelecting {
+            isSelecting = false
+            selectedIDs.removeAll()
+        }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            openedProjectID = nil
+            scrollPosition.scrollTo(edge: .top)
         }
     }
 
@@ -521,7 +644,12 @@ struct LibraryView: View {
     }
 
     private var showsDailyQueueButton: Bool {
-        guard experiments.tidyMode == .dailyQueue, projectFilter == nil, !isSelecting, !showDailyQueue else { return false }
+        guard experiments.tidyMode == .dailyQueue, !isSelecting, !showDailyQueue else { return false }
+        if isProjectsLayout {
+            guard isProjectsRoot else { return false }
+        } else {
+            guard projectFilter == nil else { return false }
+        }
         return !dailyQueue.drafts.isEmpty || (dailyQueue.isAllSet && dailyQueue.hasMoreCandidates)
     }
 
@@ -605,14 +733,24 @@ struct LibraryView: View {
 
     private func addNewProject() {
         if let name = library.createProject(named: newProjectText) {
-            projectFilter = name
+            if isProjectsLayout {
+                openedProjectID = name
+            } else {
+                projectFilter = name
+            }
         }
         dismissNewProject()
     }
 
     private func importPickedItems(_ items: [PhotosPickerItem]) {
         guard !items.isEmpty else { return }
-        let project = projectFilter
+        let project: String? = {
+            if isProjectsLayout {
+                guard let openedProjectID, !openedProjectID.isEmpty else { return nil }
+                return openedProjectID
+            }
+            return projectFilter
+        }()
         mediaItems = []
         Task {
             for item in items {
@@ -642,8 +780,18 @@ struct LibraryView: View {
     }
 
     private func saveProjectRename() {
-        if let renameProjectFrom {
-            _ = library.renameProject(from: renameProjectFrom, to: renameProjectText)
+        guard let renameProjectFrom else { return }
+        let previous = renameProjectFrom
+        guard library.renameProject(from: previous, to: renameProjectText) else { return }
+        let next = CaptureTag.normalizeName(
+            OrganizeLabels.sanitizedProjectName(renameProjectText) ?? renameProjectText
+        )
+        guard !next.isEmpty else { return }
+        if openedProjectID?.caseInsensitiveCompare(previous) == .orderedSame {
+            openedProjectID = next
+        }
+        if projectFilter?.caseInsensitiveCompare(previous) == .orderedSame {
+            projectFilter = next
         }
     }
 
@@ -666,6 +814,9 @@ struct LibraryView: View {
         guard library.deleteProject(named: name, deleteContents: deleteContents) else { return }
         if projectFilter?.caseInsensitiveCompare(name) == .orderedSame {
             projectFilter = nil
+        }
+        if openedProjectID?.caseInsensitiveCompare(name) == .orderedSame {
+            openedProjectID = nil
         }
     }
 
@@ -900,6 +1051,12 @@ struct LibraryView: View {
 
     private var navigationTitle: String {
         if isSelecting { return "Select media" }
+        if isProjectsLayout {
+            if let openedProjectID {
+                return openedProjectID.isEmpty ? "No project" : openedProjectID
+            }
+            return "Projects"
+        }
         return projectFilter ?? "Grabbit"
     }
 
@@ -1202,33 +1359,3 @@ private enum LibraryMotion {
     static let settleFallback = 60
 }
 
-private enum ThumbnailCache {
-    nonisolated(unsafe) private static let images: NSCache<NSURL, UIImage> = {
-        let cache = NSCache<NSURL, UIImage>()
-        cache.countLimit = 80
-        return cache
-    }()
-    nonisolated private static let queue = DispatchQueue(label: "grabbit.thumbnail-cache", qos: .userInitiated)
-
-    nonisolated static func image(at url: URL) -> UIImage? {
-        let key = url as NSURL
-        if let cached = images.object(forKey: key) { return cached }
-        guard let image = UIImage(contentsOfFile: url.path) else { return nil }
-        images.setObject(image, forKey: key)
-        return image
-    }
-
-    nonisolated static func warm(_ urls: [URL]) {
-        let missing = urls.filter { images.object(forKey: $0 as NSURL) == nil }
-        guard !missing.isEmpty else { return }
-        queue.async {
-            for url in missing {
-                let key = url as NSURL
-                if images.object(forKey: key) != nil { continue }
-                if let image = UIImage(contentsOfFile: url.path)?.preparingForDisplay() {
-                    images.setObject(image, forKey: key)
-                }
-            }
-        }
-    }
-}

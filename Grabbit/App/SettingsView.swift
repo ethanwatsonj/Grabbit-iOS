@@ -275,7 +275,7 @@ struct SettingsView: View {
                     experiments.libraryLayout = layout
                 }
             }
-            sectionFooter("List keeps a thumbnail, project, and file name on each row. Grid stays the default.")
+            sectionFooter("List keeps a thumbnail, project, and file name on each row. Projects shows fanned cards you open into a nested project. Grid stays the default.")
             sectionHeader("Library header")
             ForEach(LibraryHeaderStyle.allCases) { style in
                 libraryHeaderRow(style)

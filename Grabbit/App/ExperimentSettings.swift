@@ -8,6 +8,7 @@ import SwiftUI
 enum LibraryLayout: String, CaseIterable, Identifiable {
     case grid
     case list
+    case projects
 
     var id: String { rawValue }
 
@@ -15,6 +16,7 @@ enum LibraryLayout: String, CaseIterable, Identifiable {
         switch self {
         case .grid: return "Grid"
         case .list: return "List"
+        case .projects: return "Projects"
         }
     }
 }
