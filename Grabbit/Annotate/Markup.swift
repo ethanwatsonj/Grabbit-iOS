@@ -80,6 +80,20 @@ struct Markup: Identifiable, Equatable {
     }
 }
 
+extension CGRect {
+    /// Keeps a normalized mark fully inside the unit image (no letterbox overhang).
+    func clampedToUnitImage() -> CGRect {
+        let width = min(max(width, 0), 1)
+        let height = min(max(height, 0), 1)
+        return CGRect(
+            x: min(max(origin.x, 0), 1 - width),
+            y: min(max(origin.y, 0), 1 - height),
+            width: width,
+            height: height
+        )
+    }
+}
+
 enum SpotlightMetrics {
     static let dimNotches: [CGFloat] = [0, 0.05, 0.15, 0.30, 0.60]
     static let blurNotches: [CGFloat] = [0, 1, 2, 5, 10]
@@ -380,9 +394,12 @@ enum TextMarkupDrawing {
         let size = measuredSize(text: text, mark: probe, fontSize: fontSize(canvasHeight: canvasSize.height), maxWidth: canvasSize.width * 0.86)
         let width = min(0.9, max(0.12, size.width / canvasSize.width))
         let height = min(0.72, max(0.05, size.height / canvasSize.height))
-        let x = min(max(0.02, anchor.x - width / 2), 1 - width - 0.02)
-        let y = min(max(0.02, anchor.y - height / 2), 1 - height - 0.02)
-        return CGRect(x: x, y: y, width: width, height: height)
+        return CGRect(
+            x: anchor.x - width / 2,
+            y: anchor.y - height / 2,
+            width: width,
+            height: height
+        ).clampedToUnitImage()
     }
 
     static func image(for mark: Markup, displaySize: CGSize, canvasHeight: CGFloat) -> UIImage? {

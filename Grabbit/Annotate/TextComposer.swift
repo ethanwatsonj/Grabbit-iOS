@@ -19,6 +19,13 @@ private struct TextControlsHeightKey: PreferenceKey {
     }
 }
 
+private struct TextFieldSizeKey: PreferenceKey {
+    static var defaultValue: CGSize = CGSize(width: 40, height: 44)
+    static func reduce(value: inout CGSize, nextValue: () -> CGSize) {
+        value = nextValue()
+    }
+}
+
 struct TextComposer<Backdrop: View>: View {
     @Binding var text: String
     @Binding var color: UInt32
@@ -34,6 +41,7 @@ struct TextComposer<Backdrop: View>: View {
     @State private var keyboardOverlap: CGFloat = 0
     @State private var bottomSafeInset: CGFloat = 0
     @State private var controlsHeight: CGFloat = 0
+    @State private var fieldSize: CGSize = CGSize(width: 40, height: 44)
     /// While editing, show the text in the visible area without changing where it is placed.
     @State private var previewingPlacement = true
 
@@ -82,9 +90,16 @@ struct TextComposer<Backdrop: View>: View {
                 backdrop()
                     .frame(width: geo.size.width, height: geo.size.height)
                 Color.black.opacity(0.28)
-                textField(in: frame, stageSize: geo.size)
+                // Clip to the image so text can't sit in the letterbox.
+                Color.clear
+                    .frame(width: frame.width, height: frame.height)
+                    .overlay {
+                        textField(in: frame.size, stageSize: geo.size)
+                    }
+                    .clipped()
+                    .position(x: frame.midX, y: frame.midY)
+                    .coordinateSpace(name: "textStage")
             }
-            .coordinateSpace(name: "textStage")
             .preference(key: TextStageSizeKey.self, value: frame.size)
         }
     }
@@ -152,12 +167,13 @@ struct TextComposer<Backdrop: View>: View {
         .onPreferenceChange(TextControlsHeightKey.self) { controlsHeight = $0 }
     }
 
-    private func textField(in frame: CGRect, stageSize: CGSize) -> some View {
+    private func textField(in size: CGSize, stageSize: CGSize) -> some View {
         let ink = Color(hex: TextMarkupDrawing.foregroundHex(color: color, background: backgroundStyle))
         // Match TextMarkupDrawing padding + glyph bleed so descenders / italics aren't clipped while editing.
         let fontSize: CGFloat = 32
         let horizontalPad: CGFloat = backgroundStyle == .none ? fontSize * 0.50 : fontSize * 0.64
         let verticalPad: CGFloat = backgroundStyle == .none ? fontSize * 0.46 : fontSize * 0.42
+        let fieldWidth = max(size.width * 0.86, 40)
         let field = TextField(
             "Add text",
             text: $text,
@@ -173,24 +189,49 @@ struct TextComposer<Backdrop: View>: View {
         .padding(.vertical, verticalPad)
         .fixedSize(horizontal: false, vertical: true)
 
-        let shown = displayAnchor(in: frame, stageSize: stageSize)
+        let shown = displayAnchor(in: size, stageSize: stageSize, fieldWidth: fieldWidth)
         return field
             .background { textBackdrop }
             .shadow(color: backgroundStyle == .none ? outline : .clear, radius: 1.5, y: 0)
-            .frame(width: max(frame.width * 0.86, 40), alignment: .topLeading)
-            .position(x: frame.minX + shown.x * frame.width, y: frame.minY + shown.y * frame.height)
+            .frame(width: fieldWidth, alignment: .topLeading)
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: TextFieldSizeKey.self, value: proxy.size)
+                }
+            }
+            .onPreferenceChange(TextFieldSizeKey.self) { fieldSize = $0 }
+            .position(x: shown.x * size.width, y: shown.y * size.height)
             .animation(previewingPlacement ? .easeOut(duration: 0.25) : nil, value: keyboardOverlap)
             .animation(previewingPlacement ? .easeOut(duration: 0.25) : nil, value: controlsHeight)
-            .highPriorityGesture(drag(in: frame))
+            .highPriorityGesture(drag(in: size, fieldWidth: fieldWidth))
     }
 
     /// Vertical center of the area above the keyboard and settings, in normalized content coordinates.
-    private func displayAnchor(in frame: CGRect, stageSize: CGSize) -> CGPoint {
-        guard previewingPlacement, frame.height > 1 else { return anchor }
+    private func displayAnchor(in size: CGSize, stageSize: CGSize, fieldWidth: CGFloat) -> CGPoint {
+        guard previewingPlacement, size.height > 1 else {
+            return clampedAnchor(anchor, in: size, fieldWidth: fieldWidth, fieldHeight: fieldSize.height)
+        }
         let bottomInset = controlsHeight + max(0, keyboardOverlap - bottomSafeInset)
+        // Stage is only the image frame now; map visible center from the full screen into image space.
+        let imageTop = (stageSize.height - size.height) / 2
         let visibleCenterY = max(1, stageSize.height - bottomInset) / 2
-        let normalizedY = (visibleCenterY - frame.minY) / frame.height
-        return CGPoint(x: anchor.x, y: min(max(normalizedY, 0.08), 0.92))
+        let normalizedY = (visibleCenterY - imageTop) / size.height
+        return clampedAnchor(
+            CGPoint(x: anchor.x, y: normalizedY),
+            in: size,
+            fieldWidth: fieldWidth,
+            fieldHeight: fieldSize.height
+        )
+    }
+
+    /// Keeps the text field fully inside the image bounds.
+    private func clampedAnchor(_ point: CGPoint, in size: CGSize, fieldWidth: CGFloat, fieldHeight: CGFloat) -> CGPoint {
+        let halfW = min(0.49, (fieldWidth / 2) / max(size.width, 1))
+        let halfH = min(0.49, max(fieldHeight, 44) / 2 / max(size.height, 1))
+        return CGPoint(
+            x: min(max(point.x, halfW), 1 - halfW),
+            y: min(max(point.y, halfH), 1 - halfH)
+        )
     }
 
     @ViewBuilder
@@ -205,14 +246,16 @@ struct TextComposer<Backdrop: View>: View {
         TextMarkupDrawing.isLight(color) ? Color.black.opacity(0.85) : Color.white.opacity(0.9)
     }
 
-    private func drag(in frame: CGRect) -> some Gesture {
+    private func drag(in size: CGSize, fieldWidth: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .named("textStage"))
             .onChanged { value in
-                guard frame.width > 1, frame.height > 1 else { return }
+                guard size.width > 1, size.height > 1 else { return }
                 previewingPlacement = false
-                let x = (value.location.x - frame.minX) / frame.width
-                let y = (value.location.y - frame.minY) / frame.height
-                anchor = CGPoint(x: min(max(x, 0.08), 0.92), y: min(max(y, 0.08), 0.92))
+                let proposed = CGPoint(
+                    x: value.location.x / size.width,
+                    y: value.location.y / size.height
+                )
+                anchor = clampedAnchor(proposed, in: size, fieldWidth: fieldWidth, fieldHeight: fieldSize.height)
             }
     }
 

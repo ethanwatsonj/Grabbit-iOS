@@ -242,8 +242,12 @@ struct ScreenshotAnnotationView: View {
                     }
                     Canvas { context, _ in
                         drawSpotlightSuppression(in: frame, context: &context)
-                        for mark in marks where mark.kind != .spotlight {
-                            draw(mark, in: frame, context: &context, selected: mark.id == selectedID)
+                        // Keep text/stickers inside the image — including rotated sticker corners.
+                        context.drawLayer { layer in
+                            layer.clip(to: Path(frame))
+                            for mark in marks where mark.kind != .spotlight {
+                                draw(mark, in: frame, context: &layer, selected: mark.id == selectedID)
+                            }
                         }
                         if tool == .crop {
                             drawCropPreview(in: frame, context: &context)
@@ -456,11 +460,11 @@ struct ScreenshotAnnotationView: View {
     private func placedStickerRect(at point: CGPoint) -> CGRect {
         let side: CGFloat = 0.14
         return CGRect(
-            x: min(max(point.x - side / 2, 0), 1 - side),
-            y: min(max(point.y - side / 2, 0), 1 - side),
+            x: point.x - side / 2,
+            y: point.y - side / 2,
             width: side,
             height: side
-        )
+        ).clampedToUnitImage()
     }
 
     private func placedSpotlightRect(at point: CGPoint, frame: CGRect) -> CGRect {
@@ -469,11 +473,11 @@ struct ScreenshotAnnotationView: View {
         let width = min(0.9, side / frame.width)
         let height = min(0.9, side / frame.height)
         return CGRect(
-            x: min(max(point.x - width / 2, 0), 1 - width),
-            y: min(max(point.y - height / 2, 0), 1 - height),
+            x: point.x - width / 2,
+            y: point.y - height / 2,
             width: width,
             height: height
-        )
+        ).clampedToUnitImage()
     }
 
     private func railContains(_ point: CGPoint) -> Bool {
@@ -640,7 +644,9 @@ struct ScreenshotAnnotationView: View {
                 if marks[index].kind == .spotlight {
                     applySpotlightEdit(from: start, to: current)
                 } else {
-                    marks[index].rect = origin.offsetBy(dx: current.x - start.x, dy: current.y - start.y)
+                    marks[index].rect = origin
+                        .offsetBy(dx: current.x - start.x, dy: current.y - start.y)
+                        .clampedToUnitImage()
                 }
             }
         default:
@@ -656,8 +662,9 @@ struct ScreenshotAnnotationView: View {
             resizeHandle = nil
         }
         guard frame.width > 1 else { return }
+        let contentEnd = contentPoint(end, in: canvasSize)
         let start = normalize(contentPoint(start, in: canvasSize), in: frame)
-        let end = normalize(contentPoint(end, in: canvasSize), in: frame)
+        let end = normalize(contentEnd, in: frame)
         let distance = hypot(end.x - start.x, end.y - start.y)
         switch tool {
         case .spotlight:
@@ -674,19 +681,12 @@ struct ScreenshotAnnotationView: View {
                 pendingCrop = liveRect
             }
         case .emoji:
-            if distance < 0.04 {
-                pushUndo()
-                let side: CGFloat = 0.14
-                let rect = CGRect(
-                    x: min(max(end.x - side / 2, 0), 1 - side),
-                    y: min(max(end.y - side / 2, 0), 1 - side),
-                    width: side,
-                    height: side
-                )
-                let mark = Markup(kind: .emoji, rect: rect, text: emoji, stickerURL: stickerURL)
-                marks.append(mark)
-                selectedID = mark.id
-            }
+            // Finger must land on the image — letterboxing doesn't accept stickers.
+            guard distance < 0.04, frame.contains(contentEnd) else { break }
+            pushUndo()
+            let mark = Markup(kind: .emoji, rect: placedStickerRect(at: end), text: emoji, stickerURL: stickerURL)
+            marks.append(mark)
+            selectedID = mark.id
         case .select:
             if distance < 0.02 {
                 let hit = marks.reversed().first { $0.contains(end) }
@@ -766,11 +766,11 @@ struct ScreenshotAnnotationView: View {
         let width = origin.width * applied
         let height = origin.height * applied
         return CGRect(
-            x: min(max(origin.midX - width / 2, 0), 1 - width),
-            y: min(max(origin.midY - height / 2, 0), 1 - height),
+            x: origin.midX - width / 2,
+            y: origin.midY - height / 2,
             width: width,
             height: height
-        )
+        ).clampedToUnitImage()
     }
 
     private func cancelDrag() {
@@ -807,7 +807,9 @@ struct ScreenshotAnnotationView: View {
         if let resizeHandle {
             marks[index].rect = resizedSpotlight(origin, handle: resizeHandle, by: delta)
         } else {
-            marks[index].rect = origin.offsetBy(dx: delta.width, dy: delta.height)
+            marks[index].rect = origin
+                .offsetBy(dx: delta.width, dy: delta.height)
+                .clampedToUnitImage()
         }
     }
 
