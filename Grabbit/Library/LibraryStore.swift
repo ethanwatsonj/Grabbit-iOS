@@ -498,6 +498,48 @@ final class LibraryStore: ObservableObject {
         publish()
     }
 
+    /// Removes a project folder from the catalog.
+    /// - Parameter deleteContents: When `true`, deletes every capture in the project.
+    ///   When `false`, moves those captures to no project (library root).
+    @discardableResult
+    func deleteProject(named rawName: String, deleteContents: Bool) -> Bool {
+        let normalized = CaptureTag.normalizeName(rawName)
+        guard !normalized.isEmpty else { return false }
+        if normalized.caseInsensitiveCompare("Inbox") == .orderedSame
+            || normalized.caseInsensitiveCompare("Thumbnails") == .orderedSame {
+            return false
+        }
+
+        let memberIDs = stored.compactMap { item -> UUID? in
+            let matches = item.tags.contains {
+                $0.kind == .project && $0.name.caseInsensitiveCompare(normalized) == .orderedSame
+            }
+            return matches ? item.id : nil
+        }
+
+        if deleteContents {
+            for id in memberIDs {
+                delete(id: id)
+            }
+        } else {
+            for id in memberIDs {
+                _ = setProject(id: id, name: nil)
+            }
+        }
+
+        let directory = AppGroupInbox.capturesRoot.appendingPathComponent(normalized, isDirectory: true)
+        if FileManager.default.fileExists(atPath: directory.path) {
+            try? FileManager.default.removeItem(at: directory)
+        }
+        CaptureDestinationMappingCache.shared.removeProductFolder(normalized)
+        projectCatalogRevision += 1
+        if memberIDs.isEmpty {
+            persist()
+            publish()
+        }
+        return true
+    }
+
     @discardableResult
     func renameProject(from oldName: String, to rawNewName: String) -> Bool {
         let normalizedOld = CaptureTag.normalizeName(oldName)

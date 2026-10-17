@@ -21,6 +21,7 @@ struct LibraryView: View {
     @State private var tagText = ""
     @State private var renameProjectFrom: String?
     @State private var renameProjectText = ""
+    @State private var deleteProjectName: String?
     @State private var density: LibraryDensity = .pair
     @State private var scrollPosition = ScrollPosition(idType: UUID.self)
     /// Written on every scroll frame, so it is a plain reference that never invalidates the view.
@@ -323,9 +324,40 @@ struct LibraryView: View {
                 Button("Save", action: saveProjectRename)
                 Button("Cancel", role: .cancel) {}
             }
+            .confirmationDialog(
+                deleteProjectDialogTitle,
+                isPresented: deleteProjectPresented,
+                titleVisibility: .visible
+            ) {
+                Button("Delete contents", role: .destructive) {
+                    confirmDeleteProject(deleteContents: true)
+                }
+                Button("Move contents to no project") {
+                    confirmDeleteProject(deleteContents: false)
+                }
+                Button("Cancel", role: .cancel) {
+                    deleteProjectName = nil
+                }
+            } message: {
+                Text(deleteProjectDialogMessage)
+            }
             .onChange(of: experiments.tidyMode) { _, mode in
                 if mode != .dailyQueue { showDailyQueue = false }
             }
+    }
+
+    private var deleteProjectDialogTitle: String {
+        guard let deleteProjectName else { return "Delete project?" }
+        return "Delete “\(deleteProjectName)”?"
+    }
+
+    private var deleteProjectDialogMessage: String {
+        guard let deleteProjectName else {
+            return "Choose what happens to items in this project."
+        }
+        let count = library.entries(in: deleteProjectName).count
+        let noun = count == 1 ? "item" : "items"
+        return "This project has \(count) \(noun). Delete them, or move them to no project."
     }
 
     private var showsDailyQueueButton: Bool {
@@ -448,6 +480,28 @@ struct LibraryView: View {
         }
     }
 
+    private func requestDeleteProject(_ name: String) {
+        let count = library.entries(in: name).count
+        if count == 0 {
+            applyDeleteProject(named: name, deleteContents: true)
+            return
+        }
+        deleteProjectName = name
+    }
+
+    private func confirmDeleteProject(deleteContents: Bool) {
+        guard let name = deleteProjectName else { return }
+        applyDeleteProject(named: name, deleteContents: deleteContents)
+        deleteProjectName = nil
+    }
+
+    private func applyDeleteProject(named name: String, deleteContents: Bool) {
+        guard library.deleteProject(named: name, deleteContents: deleteContents) else { return }
+        if projectFilter?.caseInsensitiveCompare(name) == .orderedSame {
+            projectFilter = nil
+        }
+    }
+
     private var addButton: some View {
         Menu {
             Button("Add project", systemImage: "folder.badge.plus") {
@@ -483,6 +537,9 @@ struct LibraryView: View {
                             Button("Rename project") {
                                 renameProjectFrom = name
                                 renameProjectText = name
+                            }
+                            Button("Delete project", role: .destructive) {
+                                requestDeleteProject(name)
                             }
                         }
                 }
@@ -844,6 +901,10 @@ struct LibraryView: View {
 
     private var projectRenamePresented: Binding<Bool> {
         Binding(get: { renameProjectFrom != nil }, set: { if !$0 { renameProjectFrom = nil } })
+    }
+
+    private var deleteProjectPresented: Binding<Bool> {
+        Binding(get: { deleteProjectName != nil }, set: { if !$0 { deleteProjectName = nil } })
     }
 }
 
