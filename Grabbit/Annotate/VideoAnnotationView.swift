@@ -69,8 +69,14 @@ struct VideoAnnotationView: View {
                                     let frame = CGRect(origin: .zero, size: proxy.size)
                                     for mark in visibleMarks where mark.kind == .text {
                                         let rect = denormalize(mark.rect, in: frame)
-                                        if let rendered = TextMarkupDrawing.image(for: mark, displaySize: rect.size, canvasHeight: frame.height) {
-                                            context.draw(Image(uiImage: rendered), in: rect)
+                                        if let rendered = TextMarkupDrawing.image(
+                                            for: mark,
+                                            displaySize: rect.size,
+                                            canvasHeight: frame.height,
+                                            maxTextWidth: frame.width * 0.86
+                                        ) {
+                                            let drawRect = TextMarkupDrawing.centeredDrawRect(markRect: rect, renderedSize: rendered.size)
+                                            context.draw(Image(uiImage: rendered), in: drawRect)
                                         }
                                     }
                                     for mark in visibleMarks where mark.kind == .zoom {

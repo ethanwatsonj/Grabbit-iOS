@@ -169,12 +169,15 @@ struct TextComposer<Backdrop: View>: View {
 
     private func textField(in size: CGSize, stageSize: CGSize) -> some View {
         let ink = Color(hex: TextMarkupDrawing.foregroundHex(color: color, background: backgroundStyle))
-        // Match TextMarkupDrawing padding + glyph bleed so descenders / italics aren't clipped while editing.
-        let fontSize: CGFloat = 32
-        let usesBox = backgroundStyle == .highlight || backgroundStyle == .solid
-        let horizontalPad: CGFloat = usesBox ? fontSize * 0.64 : (backgroundStyle == .outline ? fontSize * 0.56 : fontSize * 0.50)
-        let verticalPad: CGFloat = usesBox ? fontSize * 0.42 : (backgroundStyle == .outline ? fontSize * 0.48 : fontSize * 0.46)
+        // Match bake-time size + insets so editing isn't clipped relative to the placed mark.
+        let fontSize = TextMarkupDrawing.fontSize(canvasHeight: max(size.height, 1))
+        let inset = TextMarkupDrawing.composerContentInset(
+            fontSize: fontSize,
+            background: backgroundStyle,
+            font: fontStyle
+        )
         let fieldWidth = max(size.width * 0.86, 40)
+        let lineHeight = fontStyle.uiFont(size: fontSize).lineHeight
         let field = TextField(
             "Add text",
             text: $text,
@@ -186,8 +189,13 @@ struct TextComposer<Backdrop: View>: View {
         .foregroundStyle(ink)
         .multilineTextAlignment(alignment.swiftUI)
         .tint(ink)
-        .padding(.horizontal, horizontalPad)
-        .padding(.vertical, verticalPad)
+        // Give the field its own vertical room so custom-font descenders aren't clipped
+        // inside UITextField before SwiftUI padding is applied.
+        .frame(minHeight: lineHeight * 1.15, alignment: .top)
+        .padding(.top, inset.top)
+        .padding(.bottom, inset.bottom)
+        .padding(.leading, inset.leading)
+        .padding(.trailing, inset.trailing)
         .fixedSize(horizontal: false, vertical: true)
 
         let shown = displayAnchor(in: size, stageSize: stageSize, fieldWidth: fieldWidth)

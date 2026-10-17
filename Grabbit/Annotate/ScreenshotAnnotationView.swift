@@ -1166,8 +1166,14 @@ struct ScreenshotAnnotationView: View {
         case .spotlight:
             break
         case .text:
-            if let rendered = TextMarkupDrawing.image(for: mark, displaySize: rect.size, canvasHeight: frame.height) {
-                context.draw(Image(uiImage: rendered), in: rect)
+            if let rendered = TextMarkupDrawing.image(
+                for: mark,
+                displaySize: rect.size,
+                canvasHeight: frame.height,
+                maxTextWidth: frame.width * 0.86
+            ) {
+                let drawRect = TextMarkupDrawing.centeredDrawRect(markRect: rect, renderedSize: rendered.size)
+                context.draw(Image(uiImage: rendered), in: drawRect)
             }
             if selected {
                 context.stroke(Path(rect), with: .color(.white.opacity(0.9)), lineWidth: 1)

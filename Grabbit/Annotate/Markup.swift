@@ -165,7 +165,7 @@ enum MarkupRenderer {
     private static func drawLabel(_ mark: Markup, in size: CGSize, stickerImages: [String: UIImage], context: CGContext) {
         let rect = pixelRect(mark.rect, in: size)
         if mark.kind == .text {
-            TextMarkupDrawing.draw(mark, in: rect, canvasHeight: size.height, context: context)
+            TextMarkupDrawing.drawFitting(mark, around: rect, canvasSize: size, context: context)
             return
         }
         context.saveGState()
@@ -369,7 +369,9 @@ enum TextMarkupDrawing {
     static let textColors: [UInt32] = [0xFFFFFF, 0x171717, 0xFF4A45, 0xFF8A38, 0xF0A800, 0x2EC87A, 0x00B4D4, 0x5080FF, 0x9D66F0, 0xF04E88]
 
     static func fontSize(canvasHeight: CGFloat) -> CGFloat {
-        max(18, canvasHeight * 0.052)
+        // Purely proportional so fitted rects stay valid when the composer stage and
+        // annotation canvas use different absolute heights (letterboxed / chrome).
+        max(1, canvasHeight * 0.052)
     }
 
     static func foregroundHex(color: UInt32, background: TextBackgroundStyle) -> UInt32 {
@@ -384,6 +386,22 @@ enum TextMarkupDrawing {
     /// Black or white stroke that contrasts with the fill color.
     static func outlineHex(forFill color: UInt32) -> UInt32 {
         isLight(color) ? 0x171717 : 0xFFFFFF
+    }
+
+    /// Composer padding that matches bake-time layout insets + glyph bleed.
+    static func composerContentInset(
+        fontSize: CGFloat,
+        background: TextBackgroundStyle,
+        font: TextFontStyle
+    ) -> EdgeInsets {
+        let pad = padding(background: background, fontSize: fontSize)
+        let bleed = glyphBleed(fontSize: fontSize, background: background, font: font)
+        return EdgeInsets(
+            top: pad.top + bleed,
+            leading: pad.left + bleed,
+            bottom: pad.bottom + bleed,
+            trailing: pad.right + bleed
+        )
     }
 
     static func isLight(_ hex: UInt32) -> Bool {
@@ -410,8 +428,8 @@ enum TextMarkupDrawing {
         probe.textAlignment = alignment.rawValue
         probe.textBackground = background.rawValue
         let size = measuredSize(text: text, mark: probe, fontSize: fontSize(canvasHeight: canvasSize.height), maxWidth: canvasSize.width * 0.86)
-        let width = min(0.9, max(0.12, size.width / canvasSize.width))
-        let height = min(0.72, max(0.05, size.height / canvasSize.height))
+        let width = min(0.96, max(0.12, size.width / canvasSize.width))
+        let height = min(0.96, max(0.05, size.height / canvasSize.height))
         return CGRect(
             x: anchor.x - width / 2,
             y: anchor.y - height / 2,
@@ -420,15 +438,69 @@ enum TextMarkupDrawing {
         ).clampedToUnitImage()
     }
 
-    static func image(for mark: Markup, displaySize: CGSize, canvasHeight: CGFloat) -> UIImage? {
+    static func image(
+        for mark: Markup,
+        displaySize: CGSize,
+        canvasHeight: CGFloat,
+        maxTextWidth: CGFloat? = nil
+    ) -> UIImage? {
         guard displaySize.width > 1, displaySize.height > 1 else { return nil }
+        let trimmed = mark.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let fontSize = fontSize(canvasHeight: canvasHeight)
+        // Remeasure at the current canvas height so a tight stored rect can't clip glyphs
+        // when fonts/outline need more room than the original fit baked in.
+        // Prefer the canvas text width for wrapping so lines don't reflow tighter than fit time.
+        let measureWidth = max(displaySize.width, maxTextWidth ?? displaySize.width)
+        let measured = measuredSize(text: trimmed, mark: mark, fontSize: fontSize, maxWidth: measureWidth)
+        let size = CGSize(
+            width: max(displaySize.width, ceil(measured.width)),
+            height: max(displaySize.height, ceil(measured.height))
+        )
         let format = UIGraphicsImageRendererFormat()
         format.opaque = false
         format.scale = 0
-        let renderer = UIGraphicsImageRenderer(size: displaySize, format: format)
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
         return renderer.image { context in
-            draw(mark, in: CGRect(origin: .zero, size: displaySize), canvasHeight: canvasHeight, context: context.cgContext)
+            draw(mark, in: CGRect(origin: .zero, size: size), canvasHeight: canvasHeight, context: context.cgContext)
         }
+    }
+
+    /// Centers a possibly-expanded text bitmap on the mark's layout rect.
+    static func centeredDrawRect(markRect: CGRect, renderedSize: CGSize) -> CGRect {
+        CGRect(
+            x: markRect.midX - renderedSize.width / 2,
+            y: markRect.midY - renderedSize.height / 2,
+            width: renderedSize.width,
+            height: renderedSize.height
+        )
+    }
+
+    /// Draw text into a rect that is at least large enough for the current font metrics,
+    /// centered on `markRect` so tight stored marks don't clip on screen or export.
+    static func drawFitting(
+        _ mark: Markup,
+        around markRect: CGRect,
+        canvasSize: CGSize,
+        context: CGContext
+    ) {
+        let trimmed = mark.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, canvasSize.width > 1, canvasSize.height > 1 else {
+            draw(mark, in: markRect, canvasHeight: canvasSize.height, context: context)
+            return
+        }
+        let fontSize = fontSize(canvasHeight: canvasSize.height)
+        let measured = measuredSize(
+            text: trimmed,
+            mark: mark,
+            fontSize: fontSize,
+            maxWidth: max(markRect.width, canvasSize.width * 0.86)
+        )
+        let size = CGSize(
+            width: max(markRect.width, ceil(measured.width)),
+            height: max(markRect.height, ceil(measured.height))
+        )
+        draw(mark, in: centeredDrawRect(markRect: markRect, renderedSize: size), canvasHeight: canvasSize.height, context: context)
     }
 
     static func draw(_ mark: Markup, in rect: CGRect, canvasHeight: CGFloat, context: CGContext) {
@@ -437,7 +509,7 @@ enum TextMarkupDrawing {
         let fontSize = fontSize(canvasHeight: canvasHeight)
         let background = mark.resolvedBackground
         let inset = padding(background: background, fontSize: fontSize)
-        let bleed = glyphBleed(fontSize: fontSize, background: background)
+        let bleed = glyphBleed(fontSize: fontSize, background: background, font: mark.resolvedFont)
         if background == .highlight || background == .solid {
             let alpha: CGFloat = background == .highlight ? 0.78 : 1
             context.saveGState()
@@ -472,18 +544,27 @@ enum TextMarkupDrawing {
 
     private static func measuredSize(text: String, mark: Markup, fontSize: CGFloat, maxWidth: CGFloat) -> CGSize {
         let inset = padding(background: mark.resolvedBackground, fontSize: fontSize)
-        let bleed = glyphBleed(fontSize: fontSize, background: mark.resolvedBackground)
+        let bleed = glyphBleed(fontSize: fontSize, background: mark.resolvedBackground, font: mark.resolvedFont)
         let textMax = max(24, maxWidth - inset.left - inset.right - bleed * 2)
-        let bounds = attributedString(text, mark: mark, fontSize: fontSize).boundingRect(
+        // Prefer the outline stroke string when measuring so hard outlines aren't clipped.
+        let probe = measuringString(text, mark: mark, fontSize: fontSize)
+        let bounds = probe.boundingRect(
             with: CGSize(width: textMax, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading],
             context: nil
         )
-        // `boundingRect` under-reports glyph overhang (script italics, descenders) and
-        // ignores the outline shadow, so pad width and height explicitly.
+        // `boundingRect` under-reports glyph overhang (Impact side-bearings, descenders) and
+        // ignores soft halo / hard outline extent, so pad width and height explicitly.
         let width = min(maxWidth, ceil(bounds.width) + inset.left + inset.right + bleed * 2)
         let height = ceil(bounds.height) + inset.top + inset.bottom + bleed * 2
         return CGSize(width: max(width, fontSize), height: max(height, fontSize))
+    }
+
+    private static func measuringString(_ text: String, mark: Markup, fontSize: CGFloat) -> NSAttributedString {
+        if mark.resolvedBackground == .outline {
+            return outlinedAttributedString(text, mark: mark, fontSize: fontSize, strokeOnly: true)
+        }
+        return attributedString(text, mark: mark, fontSize: fontSize)
     }
 
     private static func attributedString(_ text: String, mark: Markup, fontSize: CGFloat) -> NSAttributedString {
@@ -534,13 +615,21 @@ enum TextMarkupDrawing {
     }
 
     /// Extra margin past `boundingRect` for glyph overhang, soft halo, or hard outline stroke.
-    private static func glyphBleed(fontSize: CGFloat, background: TextBackgroundStyle) -> CGFloat {
-        let overhang = fontSize * 0.22
+    private static func glyphBleed(fontSize: CGFloat, background: TextBackgroundStyle, font: TextFontStyle) -> CGFloat {
+        // Impact / condensed black and Lora need more side-bearing room than Geist.
+        let overhang: CGFloat
+        switch font {
+        case .strong: overhang = fontSize * 0.38
+        case .serif: overhang = fontSize * 0.30
+        case .mono: overhang = fontSize * 0.24
+        case .sans: overhang = fontSize * 0.26
+        }
         switch background {
         case .none:
             return overhang + outlineBlur(fontSize: fontSize)
         case .outline:
-            return overhang + fontSize * 0.12
+            // Stroke is ~8% of point size and centered on the path; keep a full side free.
+            return overhang + fontSize * 0.22
         case .highlight, .solid:
             return overhang
         }
