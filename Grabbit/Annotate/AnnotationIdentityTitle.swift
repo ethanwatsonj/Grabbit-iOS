@@ -560,9 +560,7 @@ struct CaptureProjectField: View {
                         from: nil,
                         for: nil
                     )
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                        menuExpanded.toggle()
-                    }
+                    menuExpanded.toggle()
                 } label: {
                     Image(systemName: menuExpanded ? "chevron.up" : "chevron.down")
                         .font(.system(size: 10, weight: .semibold))
@@ -583,7 +581,6 @@ struct CaptureProjectField: View {
             if customMenu, menuExpanded {
                 customProjectMenu
                     .offset(y: 48 + DesignTokens.Spacing.xs)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
         .zIndex(menuExpanded ? 1 : 0)
@@ -741,9 +738,7 @@ struct CaptureProjectField: View {
 
     private func choose(_ value: String) {
         project = value
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-            menuExpanded = false
-        }
+        menuExpanded = false
     }
 }
 
