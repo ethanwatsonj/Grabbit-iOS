@@ -672,7 +672,7 @@ struct LibraryView: View {
     private var organizeBar: some View {
         ZStack {
             Text("\(selectedIDs.count) selected")
-                .font(DesignTokens.Typography.label)
+                .font(DesignTokens.Typography.body)
                 .foregroundStyle(DesignTokens.Color.textSecondary)
                 .lineLimit(1)
 
