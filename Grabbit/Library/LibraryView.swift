@@ -221,6 +221,10 @@ struct LibraryView: View {
             .libraryZoom(zoom, pivot: zoomPivot, animation: zoomSpring)
             .scaleEffect(edgeStretch, anchor: .top)
             .simultaneousGesture(pinchToChangeDensity)
+            // The scroll view is proposed the home-indicator inset as extra height, then this negative
+            // padding reports the original size so the header and overlays stay put. The clip inside
+            // `libraryZoom` is on the taller scroll, so a mid-list row runs off the screen edge.
+            .padding(.bottom, -bottomSafeInset)
             .onChange(of: experiments.libraryLayout) { _, layout in
                 zoom = nil
                 zoomFocusID = nil
@@ -473,10 +477,16 @@ struct LibraryView: View {
         .padding(.bottom, libraryBottomContentInset)
     }
 
-    /// Bottom clearance for the daily-queue chip or the select organize bar. Padding keeps scroll geometry stable.
+    /// Height of the select bar's buttons and padding, excluding the home indicator.
+    private var organizeBarHeight: CGFloat {
+        44 + DesignTokens.Spacing.sm * 2
+    }
+
+    /// Extra scroll padding so the last row can clear the select bar or daily-queue chip.
+    /// The scroll view already draws through the home indicator, so that inset is added only while a bar covers it.
     private var libraryBottomContentInset: CGFloat {
-        if isSelecting { return 72 }
-        if showsDailyQueueButton { return 72 }
+        if isSelecting, !selectedIDs.isEmpty { return organizeBarHeight + bottomSafeInset }
+        if showsDailyQueueButton { return 72 + bottomSafeInset }
         return 0
     }
 
@@ -1077,7 +1087,7 @@ struct LibraryView: View {
     private var organizeBar: some View {
         ZStack {
             Text("\(selectedIDs.count) selected")
-                .font(DesignTokens.Typography.title)
+                .font(DesignTokens.Typography.font(size: 16, weight: .regular))
                 .foregroundStyle(DesignTokens.Color.textSecondary)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -1100,8 +1110,7 @@ struct LibraryView: View {
             }
         }
         .padding(.horizontal, DesignTokens.Spacing.md)
-        .padding(.top, DesignTokens.Spacing.sm)
-        .padding(.bottom, DesignTokens.Spacing.sm + bottomSafeInset)
+        .padding(.vertical, DesignTokens.Spacing.sm)
         .background {
             Rectangle()
                 .fill(organizeBarFill)
