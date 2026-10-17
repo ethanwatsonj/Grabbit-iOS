@@ -343,12 +343,12 @@ struct LibraryView: View {
                 }
             VStack(alignment: .leading, spacing: 2) {
                 Text(project ?? "No project")
-                    .font(DesignTokens.Typography.font(size: 15, weight: .semibold))
-                    .foregroundStyle(project == nil ? DesignTokens.Color.textSecondary : DesignTokens.Color.textPrimary)
+                    .font(DesignTokens.Typography.caption)
+                    .foregroundStyle(DesignTokens.Color.textSecondary)
                     .lineLimit(1)
                 Text(entry.displayName)
-                    .font(DesignTokens.Typography.font(size: 13, weight: .regular))
-                    .foregroundStyle(DesignTokens.Color.textSecondary)
+                    .font(DesignTokens.Typography.font(size: 15, weight: .semibold))
+                    .foregroundStyle(DesignTokens.Color.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
