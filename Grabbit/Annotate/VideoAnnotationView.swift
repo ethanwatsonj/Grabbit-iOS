@@ -23,7 +23,7 @@ struct VideoAnnotationView: View {
     @State private var editingTextID: UUID?
     @State private var textDraft = ""
     @State private var textColor: UInt32 = 0xFFFFFF
-    @State private var textFont: TextFontStyle = .classic
+    @State private var textFont: TextFontStyle = .sans
     @State private var textAlign: TextAlignmentStyle = .center
     @State private var textFill: TextBackgroundStyle = .none
     @State private var textAnchor = CGPoint(x: 0.5, y: 0.5)

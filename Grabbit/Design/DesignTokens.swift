@@ -83,7 +83,11 @@ enum DesignTokens {
         }
 
         static func registerBundledFonts() {
-            let names = ["Geist-Regular", "Geist-Medium", "Geist-SemiBold", "Geist-Bold"]
+            let names = [
+                "Geist-Regular", "Geist-Medium", "Geist-SemiBold", "Geist-Bold",
+                "GeistMono-Regular", "GeistMono-SemiBold", "GeistMono-Bold",
+                "Lora-SemiBold", "Lora-Bold",
+            ]
             for name in names {
                 if UIFont(name: name, size: 12) != nil { continue }
                 let url = Bundle.main.url(forResource: name, withExtension: "ttf", subdirectory: "Fonts")
