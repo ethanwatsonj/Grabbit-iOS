@@ -8,6 +8,8 @@ import SwiftUI
 @main
 struct GrabbitApp: App {
     @StateObject private var library = LibraryStore.shared
+    @StateObject private var experiments = ExperimentSettings.shared
+    @StateObject private var dailyQueue = DailyQueueStore.shared
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -18,6 +20,8 @@ struct GrabbitApp: App {
         WindowGroup {
             LibraryView()
                 .environmentObject(library)
+                .environmentObject(experiments)
+                .environmentObject(dailyQueue)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         library.ingestInbox()

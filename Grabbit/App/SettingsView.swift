@@ -8,6 +8,7 @@ import SwiftUI
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var experiments: ExperimentSettings
     @State private var provider = AIConnection.preferredOrganizeProvider
     @State private var apiKey = ""
     @State private var connected = AIConnection.isCloudConnected
@@ -22,6 +23,7 @@ struct SettingsView: View {
                     icloudSection
                     photosSection
                     autoOrganizeSection
+                    testingSection
                     designSection
                 }
                 .padding(DesignTokens.Spacing.lg)
@@ -188,9 +190,80 @@ struct SettingsView: View {
         }
     }
 
+    private var testingSection: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
+            sectionHeader("Testing")
+            ForEach(TidyMode.allCases) { mode in
+                optionRow(label: mode.settingsLabel, selected: experiments.tidyMode == mode) {
+                    experiments.tidyMode = mode
+                }
+            }
+            sectionFooter("Suggestions are still reviewed before anything is saved.")
+
+            sectionHeader("Annotation toolbar")
+            ForEach(ImageToolbarMode.allCases) { mode in
+                optionRow(label: mode.settingsLabel, selected: experiments.imageToolbarMode == mode) {
+                    experiments.imageToolbarMode = mode
+                }
+            }
+            sectionFooter("Drag mode places text, stickers, and spotlights onto the image. Tap a placed mark again to edit it.")
+        }
+    }
+
+    private func optionRow(label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: DesignTokens.Spacing.md) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 18, weight: .semibold))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(
+                        selected ? DesignTokens.Color.textOnPrimary : DesignTokens.Color.textSecondary,
+                        selected ? DesignTokens.Color.primary : DesignTokens.Color.textSecondary
+                    )
+                Text(label)
+                    .font(DesignTokens.Typography.body)
+                    .foregroundStyle(DesignTokens.Color.textPrimary)
+                Spacer(minLength: DesignTokens.Spacing.sm)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func libraryHeaderRow(_ style: LibraryHeaderStyle) -> some View {
+        let selected = experiments.libraryHeaderStyle == style
+        return Button {
+            experiments.libraryHeaderStyle = style
+        } label: {
+            HStack(spacing: DesignTokens.Spacing.md) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 18, weight: .semibold))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(
+                        selected ? DesignTokens.Color.textOnPrimary : DesignTokens.Color.textSecondary,
+                        selected ? DesignTokens.Color.primary : DesignTokens.Color.textSecondary
+                    )
+                Text(style.settingsLabel)
+                    .font(DesignTokens.Typography.body)
+                    .foregroundStyle(DesignTokens.Color.textPrimary)
+                Spacer(minLength: DesignTokens.Spacing.sm)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(style.settingsLabel)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
     private var designSection: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
             sectionHeader("Design")
+            sectionHeader("Library header")
+            ForEach(LibraryHeaderStyle.allCases) { style in
+                libraryHeaderRow(style)
+            }
             NavigationLink {
                 ComponentsView()
             } label: {

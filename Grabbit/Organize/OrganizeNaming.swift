@@ -17,7 +17,8 @@ nonisolated enum OrganizeNaming {
         currentName: String,
         siblingNames: [String: [String]],
         confidence: Double,
-        preferAIProposal: Bool
+        preferAIProposal: Bool,
+        allowUnmatchedProject: Bool = false
     ) -> RenameSuggestion? {
         let resolvedProject = correctedPeopleProjectIfNeeded(
             proposedProject: proposedProject,
@@ -33,7 +34,8 @@ nonisolated enum OrganizeNaming {
         guard let project = reconcileProject(
             proposed: resolvedProject,
             candidates: candidates,
-            existingProjects: existingProjects
+            existingProjects: existingProjects,
+            allowUnmatchedProject: allowUnmatchedProject
         ) else {
             return renameOnlySuggestion(
                 proposedName: proposedName,
@@ -278,7 +280,8 @@ nonisolated enum OrganizeNaming {
     private static func reconcileProject(
         proposed: String?,
         candidates: [String],
-        existingProjects: [String]
+        existingProjects: [String],
+        allowUnmatchedProject: Bool
     ) -> String? {
         var ordered: [String] = []
         if let proposed = proposed.flatMap({ sanitized($0) }),
@@ -302,7 +305,38 @@ nonisolated enum OrganizeNaming {
         if let bestExisting, bestExisting.score >= projectMatchThreshold {
             return bestExisting.name
         }
+        if allowUnmatchedProject, let proposed = ordered.first {
+            return proposed
+        }
         return nil
+    }
+
+    /// Short headline lines from the top of the screen, in order, with chrome words removed.
+    /// "ARC IS ON" / "WINDOWS*" becomes ["Arc", "Windows"].
+    static func headlineWords(in ocrText: String) -> [String] {
+        let bands = parseOCRBands(ocrText)
+        let source = bands.topChrome + bands.upperContent
+        let lines = source.isEmpty ? bands.unbanded : source
+        var words: [String] = []
+        let skipped: Set<String> = matchTokenStopwords.union(["is", "are", "was", "be"])
+        for line in lines {
+            let parts = line.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            guard parts.count <= 5, line.count <= 40 else { continue }
+            for part in parts {
+                let cleaned = part.trimmingCharacters(in: .punctuationCharacters.union(.symbols))
+                guard cleaned.count >= 2 else { continue }
+                let lower = cleaned.lowercased()
+                if skipped.contains(lower) || OrganizeLabels.isChromeToken(lower) { continue }
+                if cleaned.allSatisfy(\.isNumber) { continue }
+                let titled = cleaned == cleaned.uppercased()
+                    ? cleaned.prefix(1).uppercased() + cleaned.dropFirst().lowercased()
+                    : cleaned
+                if words.contains(where: { $0.caseInsensitiveCompare(titled) == .orderedSame }) { continue }
+                words.append(titled)
+                if words.count == 2 { return words }
+            }
+        }
+        return words
     }
 
     private static func bestExistingProjectMatch(

@@ -65,7 +65,8 @@ nonisolated enum CaptureClassifier {
                 existingProjects: existingProjects,
                 currentName: currentName,
                 siblingNames: siblingNames,
-                preferAIProposal: true
+                preferAIProposal: true,
+                allowUnmatchedProject: unmatchedHeadlineProject(llm, ocrText: ocr, existingProjects: existingProjects)
             ) {
                 return (finalized, fingerprint)
             }
@@ -93,7 +94,8 @@ nonisolated enum CaptureClassifier {
         existingProjects: [String],
         currentName: String,
         siblingNames: [String: [String]],
-        preferAIProposal: Bool
+        preferAIProposal: Bool,
+        allowUnmatchedProject: Bool = false
     ) -> RenameSuggestion? {
         guard suggestion.hasProject || suggestion.hasRename else { return nil }
         return OrganizeNaming.finalize(
@@ -104,8 +106,25 @@ nonisolated enum CaptureClassifier {
             currentName: currentName,
             siblingNames: siblingNames,
             confidence: suggestion.confidence,
-            preferAIProposal: preferAIProposal
+            preferAIProposal: preferAIProposal,
+            allowUnmatchedProject: allowUnmatchedProject
         )
+    }
+
+    /// The headline names a product that is not a folder yet. Saving creates it.
+    private static func unmatchedHeadlineProject(
+        _ suggestion: RenameSuggestion,
+        ocrText: String,
+        existingProjects: [String]
+    ) -> Bool {
+        guard let project = suggestion.suggestedProject?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !project.isEmpty else { return false }
+        if existingProjects.contains(where: { $0.caseInsensitiveCompare(project) == .orderedSame }) {
+            return false
+        }
+        return OrganizeNaming.headlineWords(in: ocrText).contains {
+            $0.caseInsensitiveCompare(project) == .orderedSame
+        }
     }
 
     static func cgImage(for entry: LibraryEntry) -> CGImage? {

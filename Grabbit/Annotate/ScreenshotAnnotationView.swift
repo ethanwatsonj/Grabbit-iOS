@@ -6,9 +6,16 @@
 import SwiftUI
 import UIKit
 
+private struct DraggedAsset {
+    var tool: AnnotationTool
+    var location: CGPoint
+}
+
 struct ScreenshotAnnotationView: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var experiments: ExperimentSettings
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.identityDrawerOverlap) private var identityDrawerOverlap
     let entryID: UUID
 
     @State private var image: UIImage?
@@ -22,6 +29,8 @@ struct ScreenshotAnnotationView: View {
     @State private var moveOrigin: CGRect?
     @State private var resizeHandle: SpotlightHandle?
     @State private var scaleOrigin: CGRect?
+    @State private var rotationOrigin: CGFloat = 0
+    @State private var rotationSnapped = false
     @State private var emoji = "😀"
     @State private var stickerURL = ""
     @State private var loadedStickers: [String: UIImage] = [:]
@@ -46,6 +55,10 @@ struct ScreenshotAnnotationView: View {
     @State private var spotlightSettingsBaseline: AnnotationSnapshot?
     @State private var spotlightBlurCache = SpotlightBlurCache()
     @State private var spotlightButtonFrame: CGRect = .zero
+    @State private var toolFrames: [String: CGRect] = [:]
+    @State private var stageSize: CGSize = .zero
+    @State private var draggedAsset: DraggedAsset?
+    @State private var editingStickerID: UUID?
     @State private var sharePayload: SharePayload?
     @State private var sharing = false
 
@@ -75,9 +88,14 @@ struct ScreenshotAnnotationView: View {
                 } else {
                     ZStack(alignment: .bottom) {
                         canvas
+                        if let draggedAsset {
+                            draggedAssetGhost(draggedAsset)
+                                .position(draggedAsset.location)
+                                .allowsHitTesting(false)
+                        }
                         if !showIdentityDrawer {
                             VStack(spacing: 8) {
-                                if tool == .emoji {
+                                if tool == .emoji, !dragPlacesAssets {
                                     emojiStrip
                                         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                                 }
@@ -104,6 +122,7 @@ struct ScreenshotAnnotationView: View {
                     }
                     .coordinateSpace(name: "annotationStage")
                     .onPreferenceChange(GrabbitToolFrameKey.self) { frames in
+                        toolFrames = frames
                         spotlightButtonFrame = frames[AnnotationTool.spotlight.rawValue] ?? .zero
                     }
                 }
@@ -154,8 +173,10 @@ struct ScreenshotAnnotationView: View {
                                     Label(sharing ? "Sharing" : "Share", systemImage: "square.and.arrow.up")
                                 }
                                 .disabled(sharing || image == nil)
-                                Button("Revert to Original", action: revertToOriginal)
-                                    .disabled(!canRevert)
+                                Button(action: revertToOriginal) {
+                                    Label("Revert to Original", systemImage: "arrow.counterclockwise")
+                                }
+                                .disabled(!canRevert)
                             } label: {
                                 Image(systemName: "ellipsis")
                             }
@@ -182,10 +203,24 @@ struct ScreenshotAnnotationView: View {
                 }
                 if tool == .emoji { SlackmojiCatalog.shared.loadIfNeeded() }
             }
+            .onChange(of: experiments.imageToolbarMode) { _, mode in
+                guard mode == .drag else { return }
+                guard tool == .text || tool == .emoji || tool == .spotlight else { return }
+                tool = .select
+            }
+            .onChange(of: showSlackmojiPicker) { _, showing in
+                if !showing { editingStickerID = nil }
+            }
             .sheet(isPresented: $showSlackmojiPicker) {
                 SlackmojiPicker(selectedURL: stickerURL) { item in
-                    emoji = item.name
-                    stickerURL = item.imageURL.absoluteString
+                    if let editingStickerID, let index = marks.firstIndex(where: { $0.id == editingStickerID }) {
+                        pushUndo()
+                        marks[index].text = item.name
+                        marks[index].stickerURL = item.imageURL.absoluteString
+                    } else {
+                        emoji = item.name
+                        stickerURL = item.imageURL.absoluteString
+                    }
                     showSlackmojiPicker = false
                     refreshStickerImages(including: item.imageURL)
                 }
@@ -229,8 +264,8 @@ struct ScreenshotAnnotationView: View {
                     offset: $viewportOffset,
                     canvasSize: proxy.size,
                     imageFrame: frame,
-                    stickerScaleTarget: stickerScaleTarget(at:),
-                    onStickerScale: handleStickerScale,
+                    stickerTransformTarget: stickerTransformTarget(at:),
+                    onStickerTransform: handleStickerTransform,
                     onDragChanged: { start, current in
                         handleDragChanged(start: start, current: current, frame: frame, canvasSize: proxy.size)
                     },
@@ -241,7 +276,11 @@ struct ScreenshotAnnotationView: View {
                 )
                 .frame(width: proxy.size.width, height: proxy.size.height)
             }
+            .offset(y: -drawerLift(in: proxy.size))
+            .animation(.spring(response: 0.34, dampingFraction: 0.9), value: identityDrawerOverlap)
             .clipped()
+            .onAppear { stageSize = proxy.size }
+            .onChange(of: proxy.size) { _, size in stageSize = size }
         }
     }
 
@@ -283,12 +322,32 @@ struct ScreenshotAnnotationView: View {
         .onAppear { SlackmojiCatalog.shared.loadIfNeeded() }
     }
 
+    private var dragPlacesAssets: Bool {
+        experiments.imageToolbarMode == .drag
+    }
+
+    private var draggableToolIDs: Set<String> {
+        [AnnotationTool.spotlight.rawValue, AnnotationTool.emoji.rawValue, AnnotationTool.text.rawValue]
+    }
+
+    /// Tap tools stay together. Assets you drag onto the image sit in their own group.
+    private var toolbarTools: [AnnotationTool] {
+        guard dragPlacesAssets else { return AnnotationTool.screenshotTools }
+        return [.crop, .select, .spotlight, .emoji, .text]
+    }
+
     private var annotationTools: some View {
         GrabbitToolRail(
-            items: AnnotationTool.screenshotTools.map { GrabbitToolItem($0) },
+            items: toolbarTools.map { GrabbitToolItem($0) },
             selectedID: tool.rawValue,
             onSelect: { id in
                 guard let item = AnnotationTool(rawValue: id) else { return }
+                if dragPlacesAssets {
+                    guard item == .crop || item == .select else { return }
+                    dismissSpotlightSettings()
+                    tool = item
+                    return
+                }
                 if item == .spotlight, showSpotlightSettings, tool == .spotlight {
                     dismissSpotlightSettings()
                     return
@@ -306,8 +365,139 @@ struct ScreenshotAnnotationView: View {
                 guard id == AnnotationTool.spotlight.rawValue else { return }
                 presentSpotlightSettings()
             },
-            longPressID: AnnotationTool.spotlight.rawValue
+            longPressID: dragPlacesAssets ? nil : AnnotationTool.spotlight.rawValue,
+            dragIDs: dragPlacesAssets ? draggableToolIDs : [],
+            onDrag: { id, phase, location in
+                guard let item = AnnotationTool(rawValue: id) else { return }
+                switch phase {
+                case .changed:
+                    draggedAsset = DraggedAsset(tool: item, location: location)
+                case .ended:
+                    dropDraggedAsset(item, at: location)
+                }
+            }
         )
+    }
+
+    @ViewBuilder
+    private func draggedAssetGhost(_ asset: DraggedAsset) -> some View {
+        let frame = imageFrame(in: stageSize)
+        switch asset.tool {
+        case .text:
+            Text("Text")
+                .font(.system(size: TextMarkupDrawing.fontSize(canvasHeight: max(frame.height, 1)), weight: .semibold))
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
+        case .emoji:
+            Text("😀")
+                .font(.system(size: max(36, min(frame.width, frame.height) * 0.12)))
+        case .spotlight:
+            let side = max(72, min(frame.width, frame.height) * 0.28)
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .strokeBorder(.white, lineWidth: 2)
+                .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .frame(width: side, height: side)
+        default:
+            EmptyView()
+        }
+    }
+
+    private func dropDraggedAsset(_ kind: AnnotationTool, at stagePoint: CGPoint) {
+        draggedAsset = nil
+        guard !railContains(stagePoint) else { return }
+        guard stageSize.width > 1, stageSize.height > 1 else { return }
+        let currentFrame = imageFrame(in: stageSize)
+        let content = contentPoint(stagePoint, in: stageSize)
+        guard currentFrame.contains(content) else { return }
+        if tool == .crop {
+            commitPendingCropIfNeeded()
+            tool = .select
+        }
+        let frame = imageFrame(in: stageSize)
+        guard frame.width > 1, frame.height > 1 else { return }
+        let point = normalize(content, in: frame)
+        pushUndo()
+        switch kind {
+        case .text:
+            let rect = TextMarkupDrawing.fittedRect(
+                text: "Text",
+                color: textColor,
+                font: textFont,
+                alignment: textAlign,
+                background: textFill,
+                anchor: point,
+                canvasSize: frame.size
+            )
+            var mark = Markup(kind: .text, rect: rect, text: "Text", color: textColor)
+            mark.fontStyle = textFont.rawValue
+            mark.textAlignment = textAlign.rawValue
+            mark.textBackground = textFill.rawValue
+            marks.append(mark)
+            selectedID = mark.id
+        case .emoji:
+            let mark = Markup(kind: .emoji, rect: placedStickerRect(at: point), text: "😀", stickerURL: "")
+            marks.append(mark)
+            selectedID = mark.id
+        case .spotlight:
+            let mark = Markup(
+                kind: .spotlight,
+                rect: placedSpotlightRect(at: point, frame: frame),
+                dimOpacity: spotlightDim,
+                blurRadius: spotlightBlur
+            )
+            marks.append(mark)
+            selectedID = mark.id
+        default:
+            dropNoOpUndo()
+        }
+        tool = .select
+    }
+
+    private func placedStickerRect(at point: CGPoint) -> CGRect {
+        let side: CGFloat = 0.14
+        return CGRect(
+            x: min(max(point.x - side / 2, 0), 1 - side),
+            y: min(max(point.y - side / 2, 0), 1 - side),
+            width: side,
+            height: side
+        )
+    }
+
+    private func placedSpotlightRect(at point: CGPoint, frame: CGRect) -> CGRect {
+        let shorter = min(frame.width, frame.height)
+        let side = shorter * 0.28
+        let width = min(0.9, side / frame.width)
+        let height = min(0.9, side / frame.height)
+        return CGRect(
+            x: min(max(point.x - width / 2, 0), 1 - width),
+            y: min(max(point.y - height / 2, 0), 1 - height),
+            width: width,
+            height: height
+        )
+    }
+
+    private func railContains(_ point: CGPoint) -> Bool {
+        toolFrames.values.contains { $0.insetBy(dx: -20, dy: -20).contains(point) }
+    }
+
+    private func openSelectedMark(_ mark: Markup) {
+        switch mark.kind {
+        case .text:
+            beginEditing(mark)
+        case .emoji where dragPlacesAssets:
+            editingStickerID = mark.id
+            stickerURL = mark.stickerURL
+            emoji = mark.text.isEmpty ? "😀" : mark.text
+            showSlackmojiPicker = true
+        case .spotlight where dragPlacesAssets:
+            if showSpotlightSettings {
+                dismissSpotlightSettings()
+            } else {
+                presentSpotlightSettings()
+            }
+        default:
+            break
+        }
     }
 
     private var spotlightPanelLeading: CGFloat {
@@ -325,6 +515,7 @@ struct ScreenshotAnnotationView: View {
 
     private func load() {
         guard let entry = library.entry(id: entryID) else { return }
+        PerFieldSuggestionStore.shared.prepare(entryID: entryID, library: library)
         image = UIImage(contentsOfFile: entry.fileURL.path)
         if let originalURL = entry.originalURL {
             originalImage = UIImage(contentsOfFile: originalURL.path) ?? image
@@ -417,7 +608,12 @@ struct ScreenshotAnnotationView: View {
     }
 
     private func handleDragChanged(start: CGPoint, current: CGPoint, frame: CGRect, canvasSize: CGSize) {
-        if showSpotlightSettings { dismissSpotlightSettings() }
+        if showSpotlightSettings {
+            let moved = hypot(current.x - start.x, current.y - start.y)
+            if !dragPlacesAssets || moved > 12 {
+                dismissSpotlightSettings()
+            }
+        }
         guard frame.width > 1, frame.height > 1 else { return }
         let contentStart = contentPoint(start, in: canvasSize)
         let contentCurrent = contentPoint(current, in: canvasSize)
@@ -494,8 +690,8 @@ struct ScreenshotAnnotationView: View {
         case .select:
             if distance < 0.02 {
                 let hit = marks.reversed().first { $0.contains(end) }
-                if let hit, hit.kind == .text, hit.id == selectedID {
-                    beginEditing(hit)
+                if let hit, hit.id == selectedID {
+                    openSelectedMark(hit)
                 } else {
                     selectedID = hit?.id
                 }
@@ -506,8 +702,8 @@ struct ScreenshotAnnotationView: View {
         }
     }
 
-    /// Pinch on a sticker's white selection square (or the sticker itself) scales it. Nil keeps canvas zoom.
-    private func stickerScaleTarget(at point: CGPoint) -> UUID? {
+    /// Pinch or twist on a sticker's white selection square (or the sticker itself) scales and rotates it. Nil keeps canvas zoom.
+    private func stickerTransformTarget(at point: CGPoint) -> UUID? {
         if let selected = selectedMark, selected.kind == .emoji,
            selected.rect.insetBy(dx: -0.04, dy: -0.04).contains(point) {
             return selected.id
@@ -516,19 +712,29 @@ struct ScreenshotAnnotationView: View {
         return marks.reversed().first { $0.kind == .emoji && $0.contains(point) }?.id
     }
 
-    private func handleStickerScale(id: UUID, factor: CGFloat, state: UIGestureRecognizer.State) {
+    private func handleStickerTransform(id: UUID, factor: CGFloat, rotation: CGFloat, state: UIGestureRecognizer.State) {
         switch state {
         case .began:
             guard let index = marks.firstIndex(where: { $0.id == id }), marks[index].kind == .emoji else { return }
             pushUndo()
             scaleOrigin = marks[index].rect
+            rotationOrigin = marks[index].rotation
+            rotationSnapped = marks[index].rotation == 0
             selectedID = id
         case .changed:
             guard let origin = scaleOrigin, let index = marks.firstIndex(where: { $0.id == id }) else { return }
             marks[index].rect = scaledSticker(origin, by: factor)
+            let angle = normalizedAngle(rotationOrigin + rotation)
+            let snaps = abs(angle) < Self.uprightSnapAngle
+            if snaps, !rotationSnapped {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+            rotationSnapped = snaps
+            marks[index].rotation = snaps ? 0 : angle
         case .cancelled, .failed:
             if let origin = scaleOrigin, let index = marks.firstIndex(where: { $0.id == id }) {
                 marks[index].rect = origin
+                marks[index].rotation = rotationOrigin
             }
             scaleOrigin = nil
             dropNoOpUndo()
@@ -538,6 +744,16 @@ struct ScreenshotAnnotationView: View {
         default:
             break
         }
+    }
+
+    private static let uprightSnapAngle: CGFloat = .pi / 30
+
+    /// Wraps to (-π, π] so upright snapping works after full turns.
+    private func normalizedAngle(_ angle: CGFloat) -> CGFloat {
+        let wrapped = angle.truncatingRemainder(dividingBy: 2 * .pi)
+        if wrapped > .pi { return wrapped - 2 * .pi }
+        if wrapped <= -.pi { return wrapped + 2 * .pi }
+        return wrapped
     }
 
     private func scaledSticker(_ origin: CGRect, by factor: CGFloat) -> CGRect {
@@ -801,6 +1017,16 @@ struct ScreenshotAnnotationView: View {
         context.stroke(Path(rect), with: .color(.white), lineWidth: 1.5)
     }
 
+    /// How far a centered image can move up so the drawer covers empty space instead of the picture.
+    private func drawerLift(in size: CGSize) -> CGFloat {
+        guard identityDrawerOverlap > 0 else { return 0 }
+        let frame = imageFrame(in: size)
+        let topSlack = max(0, frame.minY)
+        let bottomSlack = max(0, size.height - frame.maxY)
+        let covered = max(0, identityDrawerOverlap - bottomSlack)
+        return min(covered, topSlack)
+    }
+
     private func imageFrame(in size: CGSize) -> CGRect {
         guard let image, image.size.width > 0, image.size.height > 0 else {
             return CGRect(origin: .zero, size: size)
@@ -828,7 +1054,9 @@ struct ScreenshotAnnotationView: View {
     }
 
     private func presentSpotlightSettings() {
-        tool = .spotlight
+        if !dragPlacesAssets {
+            tool = .spotlight
+        }
         let spots = marks.filter { $0.kind == .spotlight }
         if selectedMark?.kind != .spotlight, spots.count == 1 {
             selectedID = spots[0].id
@@ -921,6 +1149,12 @@ struct ScreenshotAnnotationView: View {
                 context.stroke(Path(rect), with: .color(.white.opacity(0.9)), lineWidth: 1)
             }
         case .emoji:
+            var context = context
+            if mark.rotation != 0 {
+                context.translateBy(x: rect.midX, y: rect.midY)
+                context.rotate(by: .radians(mark.rotation))
+                context.translateBy(x: -rect.midX, y: -rect.midY)
+            }
             if !mark.stickerURL.isEmpty, let sticker = loadedStickers[mark.stickerURL] {
                 context.draw(Image(uiImage: sticker), in: MarkupRenderer.aspectFit(sticker.size, in: rect))
             } else if mark.stickerURL.isEmpty {
@@ -998,14 +1232,15 @@ private final class AnnotationGestureView: UIView {
     }
 }
 
-/// Pinch zooms the canvas, or scales a sticker while Select is active. Two-finger pan moves the canvas. One-finger drags stay on the annotation tools.
+/// Pinch zooms the canvas, or scales and rotates a sticker under the fingers. Two-finger pan moves the canvas. One-finger drags stay on the annotation tools.
 private struct AnnotationViewportGesture: UIViewRepresentable {
     @Binding var scale: CGFloat
     @Binding var offset: CGSize
     var canvasSize: CGSize
     var imageFrame: CGRect
-    var stickerScaleTarget: (CGPoint) -> UUID?
-    var onStickerScale: (UUID, CGFloat, UIGestureRecognizer.State) -> Void
+    var stickerTransformTarget: (CGPoint) -> UUID?
+    /// Sticker id, cumulative scale, cumulative rotation in radians, state.
+    var onStickerTransform: (UUID, CGFloat, CGFloat, UIGestureRecognizer.State) -> Void
     var onDragChanged: (CGPoint, CGPoint) -> Void
     var onDragEnded: (CGPoint, CGPoint) -> Void
     var onDragCancelled: () -> Void
@@ -1018,6 +1253,7 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
             coordinator?.activeTouchCountDidChange(count)
         }
         let pinch = UIPinchGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pinch(_:)))
+        let rotate = UIRotationGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.rotate(_:)))
         let pan = UIPanGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.pan(_:)))
         pan.minimumNumberOfTouches = 2
         pan.maximumNumberOfTouches = 2
@@ -1027,15 +1263,19 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         draw.numberOfTouchesRequired = 1
         // Keep touches flowing so a second finger can cancel draw and start pinch/pan.
         pinch.cancelsTouchesInView = false
+        rotate.cancelsTouchesInView = false
         pan.cancelsTouchesInView = false
         draw.cancelsTouchesInView = false
         pinch.delegate = context.coordinator
+        rotate.delegate = context.coordinator
         pan.delegate = context.coordinator
         draw.delegate = context.coordinator
         view.addGestureRecognizer(pinch)
+        view.addGestureRecognizer(rotate)
         view.addGestureRecognizer(pan)
         view.addGestureRecognizer(draw)
         context.coordinator.pinch = pinch
+        context.coordinator.rotate = rotate
         context.coordinator.pan = pan
         context.coordinator.draw = draw
         return view
@@ -1046,8 +1286,8 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         context.coordinator.offset = $offset
         context.coordinator.canvasSize = canvasSize
         context.coordinator.imageFrame = imageFrame
-        context.coordinator.stickerScaleTarget = stickerScaleTarget
-        context.coordinator.onStickerScale = onStickerScale
+        context.coordinator.stickerTransformTarget = stickerTransformTarget
+        context.coordinator.onStickerTransform = onStickerTransform
         context.coordinator.onDragChanged = onDragChanged
         context.coordinator.onDragEnded = onDragEnded
         context.coordinator.onDragCancelled = onDragCancelled
@@ -1065,20 +1305,28 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
         var offset: Binding<CGSize>
         var canvasSize: CGSize = .zero
         var imageFrame: CGRect = .zero
-        var stickerScaleTarget: (CGPoint) -> UUID? = { _ in nil }
-        var onStickerScale: (UUID, CGFloat, UIGestureRecognizer.State) -> Void = { _, _, _ in }
+        var stickerTransformTarget: (CGPoint) -> UUID? = { _ in nil }
+        var onStickerTransform: (UUID, CGFloat, CGFloat, UIGestureRecognizer.State) -> Void = { _, _, _, _ in }
         var onDragChanged: (CGPoint, CGPoint) -> Void = { _, _ in }
         var onDragEnded: (CGPoint, CGPoint) -> Void = { _, _ in }
         var onDragCancelled: () -> Void = {}
         weak var pinch: UIPinchGestureRecognizer?
+        weak var rotate: UIRotationGestureRecognizer?
         weak var pan: UIPanGestureRecognizer?
         weak var draw: UILongPressGestureRecognizer?
         private var sessionScale: CGFloat = 1
         private var sessionOffset: CGSize = .zero
         private var pinchContent: CGPoint = .zero
         private var dragStart: CGPoint = .zero
-        private var scalingStickerID: UUID?
         private var drawing = false
+        /// Pinch and rotation share one sticker session; it ends once both recognizers have let go.
+        private var stickerID: UUID?
+        private var stickerScale: CGFloat = 1
+        private var stickerRotation: CGFloat = 0
+        private var stickerPinching = false
+        private var stickerRotating = false
+        private var stickerCancelled = false
+        private var canvasZooming = false
 
         init(scale: Binding<CGFloat>, offset: Binding<CGSize>) {
             self.scale = scale
@@ -1095,9 +1343,9 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
                 let multiTouch = (pinch?.numberOfTouches ?? 0) >= 2
                     || (pan?.numberOfTouches ?? 0) >= 2
                     || (gestureRecognizer.view as? AnnotationGestureView)?.activeTouchCount ?? 0 >= 2
-                return !multiTouch && scalingStickerID == nil
+                return !multiTouch && stickerID == nil
             }
-            if gestureRecognizer === pinch || gestureRecognizer === pan {
+            if gestureRecognizer === pinch || gestureRecognizer === rotate || gestureRecognizer === pan {
                 cancelDraw()
             }
             return true
@@ -1113,31 +1361,32 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
             switch gesture.state {
             case .began:
                 cancelDraw()
-                let location = contentPoint(gesture.location(in: gesture.view), scale: scale.wrappedValue, offset: offset.wrappedValue)
-                if let id = stickerScaleTarget(normalized(location)) {
-                    scalingStickerID = id
-                    onStickerScale(id, gesture.scale, .began)
+                if joinStickerSession(at: gesture.location(in: gesture.view)) {
+                    stickerPinching = true
                     return
                 }
-                scalingStickerID = nil
+                canvasZooming = true
                 sessionScale = scale.wrappedValue
                 sessionOffset = offset.wrappedValue
-                pinchContent = location
+                pinchContent = contentPoint(gesture.location(in: gesture.view), scale: scale.wrappedValue, offset: offset.wrappedValue)
             case .changed:
-                if let id = scalingStickerID {
-                    onStickerScale(id, gesture.scale, .changed)
+                if stickerPinching {
+                    stickerScale = gesture.scale
+                    updateStickerSession()
                     return
                 }
+                guard canvasZooming else { return }
                 let next = min(max(sessionScale * gesture.scale, 1), 6)
                 scale.wrappedValue = next
                 offset.wrappedValue = clamped(offsetPlacing(pinchContent, at: gesture.location(in: gesture.view), scale: next))
             case .ended, .cancelled, .failed:
-                if let id = scalingStickerID {
-                    onStickerScale(id, gesture.scale, gesture.state)
-                    scalingStickerID = nil
+                if stickerPinching {
+                    stickerPinching = false
+                    leaveStickerSession(state: gesture.state)
                     resyncPan(in: gesture.view)
                     return
                 }
+                canvasZooming = false
                 offset.wrappedValue = clamped(offset.wrappedValue)
                 resyncPan(in: gesture.view)
             default:
@@ -1145,8 +1394,56 @@ private struct AnnotationViewportGesture: UIViewRepresentable {
             }
         }
 
+        @objc func rotate(_ gesture: UIRotationGestureRecognizer) {
+            switch gesture.state {
+            case .began:
+                cancelDraw()
+                // The canvas never rotates, so a twist during canvas zoom is ignored.
+                guard !canvasZooming else { return }
+                if joinStickerSession(at: gesture.location(in: gesture.view)) {
+                    stickerRotating = true
+                }
+            case .changed:
+                guard stickerRotating else { return }
+                stickerRotation = gesture.rotation
+                updateStickerSession()
+            case .ended, .cancelled, .failed:
+                guard stickerRotating else { return }
+                stickerRotating = false
+                leaveStickerSession(state: gesture.state)
+                resyncPan(in: gesture.view)
+            default:
+                break
+            }
+        }
+
+        /// Starts a sticker session, or joins the one the other recognizer already started. False means no sticker is under the fingers.
+        private func joinStickerSession(at point: CGPoint) -> Bool {
+            if stickerID != nil { return true }
+            let location = contentPoint(point, scale: scale.wrappedValue, offset: offset.wrappedValue)
+            guard let id = stickerTransformTarget(normalized(location)) else { return false }
+            stickerID = id
+            stickerScale = 1
+            stickerRotation = 0
+            stickerCancelled = false
+            onStickerTransform(id, 1, 0, .began)
+            return true
+        }
+
+        private func updateStickerSession() {
+            guard let id = stickerID else { return }
+            onStickerTransform(id, stickerScale, stickerRotation, .changed)
+        }
+
+        private func leaveStickerSession(state: UIGestureRecognizer.State) {
+            if state == .cancelled || state == .failed { stickerCancelled = true }
+            guard let id = stickerID, !stickerPinching, !stickerRotating else { return }
+            onStickerTransform(id, stickerScale, stickerRotation, stickerCancelled ? .cancelled : .ended)
+            stickerID = nil
+        }
+
         @objc func pan(_ gesture: UIPanGestureRecognizer) {
-            guard scalingStickerID == nil else { return }
+            guard stickerID == nil else { return }
             guard pinch?.state != .began, pinch?.state != .changed else { return }
             switch gesture.state {
             case .began:

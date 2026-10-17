@@ -15,10 +15,10 @@ import UniformTypeIdentifiers
 nonisolated enum GeminiOrganize {
     private static let logger = Logger(subsystem: "ewew.design.Grabbit.ios", category: "GeminiOrganize")
 
-    /// Current Flash first. 2.0 Flash is retired, so trying it first only adds a failed round trip.
+    /// Flash-Lite first. 2.5 Flash 404s for projects that never used it; Google serves 3.x to new keys.
     private static let modelCandidates = [
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
     ]
 
     static func suggestRenameAndProject(
@@ -90,8 +90,8 @@ nonisolated enum GeminiOrganize {
                 "required": ["suggestedName", "suggestedProject", "confidence"],
             ],
         ]
-        if modelID.contains("2.5") {
-            generationConfig["thinkingConfig"] = ["thinkingBudget": 0]
+        if let thinkingLevel = minimumThinkingLevel(for: modelID) {
+            generationConfig["thinkingConfig"] = ["thinkingLevel": thinkingLevel]
         }
 
         let body: [String: Any] = [
@@ -126,6 +126,14 @@ nonisolated enum GeminiOrganize {
             logger.error("Gemini \(modelID, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             return .stop
         }
+    }
+
+    /// Lowest thinking the model allows. Gemini 3 has no off switch, and `thinkingBudget` is 2.5-only.
+    /// Flash-Lite floors at minimal; Flash floors at low.
+    private static func minimumThinkingLevel(for modelID: String) -> String? {
+        if modelID.contains("flash-lite") { return "MINIMAL" }
+        if modelID.contains("flash") { return "LOW" }
+        return nil
     }
 
     private static func buildPrompt(ocrText: String, existingProjects: [String]) -> String {

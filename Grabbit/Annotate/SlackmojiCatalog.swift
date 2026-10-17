@@ -74,9 +74,17 @@ final class SlackmojiCatalog: ObservableObject {
         isLoading = false
     }
 
+    nonisolated static func search(_ query: String) async throws -> [Slackmoji] {
+        try await fetch("https://slackmojis.com/emojis/search.json", query: [URLQueryItem(name: "query", value: query)])
+    }
+
     private static func fetchPage(_ page: Int) async throws -> [Slackmoji] {
-        var components = URLComponents(string: "https://slackmojis.com/emojis.json")
-        components?.queryItems = [URLQueryItem(name: "page", value: String(page))]
+        try await fetch("https://slackmojis.com/emojis.json", query: [URLQueryItem(name: "page", value: String(page))])
+    }
+
+    private nonisolated static func fetch(_ endpoint: String, query: [URLQueryItem]) async throws -> [Slackmoji] {
+        var components = URLComponents(string: endpoint)
+        components?.queryItems = query
         guard let url = components?.url else { throw URLError(.badURL) }
         var request = URLRequest(url: url)
         request.setValue("Grabbit", forHTTPHeaderField: "User-Agent")

@@ -37,11 +37,14 @@ struct AnnotationIdentityTitle: View {
 
 struct CaptureIdentityDrawer: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var experiments: ExperimentSettings
     let entryID: UUID
     var onClose: () -> Void
 
     @State private var project = ""
     @State private var name = ""
+    @State private var presentedMode: TidyMode?
+    @State private var didStartTidy = false
     @State private var organizePhase: OrganizeInlinePhase = .idle
     @State private var suggestedProject = ""
     @State private var suggestedName = ""
@@ -50,17 +53,56 @@ struct CaptureIdentityDrawer: View {
     @State private var organizeTask: Task<Void, Never>?
     @FocusState private var nameFocused: Bool
     @FocusState private var suggestionNameFocused: Bool
+    @ObservedObject private var fieldSuggestions = PerFieldSuggestionStore.shared
 
     private var canSave: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private var mode: TidyMode {
+        presentedMode ?? experiments.tidyMode
+    }
+
+    private var showsManualTidyButton: Bool {
+        mode == .manual
+    }
+
+    private var usesLockedSuggestion: Bool {
+        mode == .manual || mode == .autoDrawer
+    }
+
     private var showsSuggestion: Bool {
-        organizePhase == .suggestion || organizePhase == .rejecting
+        usesLockedSuggestion && (organizePhase == .suggestion || organizePhase == .rejecting)
+    }
+
+    private var showsManualStackedIdentity: Bool {
+        mode == .manual && (organizePhase == .loading || showsSuggestion)
+    }
+
+    private var canAcceptSuggestion: Bool {
+        let cleanedName = suggestedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedProject = suggestedProject.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !cleanedName.isEmpty || !cleanedProject.isEmpty
     }
 
     private var locksExistingFields: Bool {
-        organizePhase == .loading || showsSuggestion
+        usesLockedSuggestion && (organizePhase == .loading || showsSuggestion)
+    }
+
+    private var perFieldProjectSuggestion: String? {
+        guard mode == .perField else { return nil }
+        let trimmed = suggestedProject.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.caseInsensitiveCompare(project) == .orderedSame { return nil }
+        return trimmed
+    }
+
+    private var perFieldNameSuggestion: String? {
+        guard mode == .perField else { return nil }
+        let trimmed = suggestedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.caseInsensitiveCompare(name) == .orderedSame { return nil }
+        return trimmed
     }
 
     var body: some View {
@@ -73,44 +115,51 @@ struct CaptureIdentityDrawer: View {
                     .frame(maxWidth: .infinity)
 
                 HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
-                    Button(action: onClose) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(DesignTokens.Color.textPrimary)
-                            .frame(width: 36, height: 36)
-                            .background(DesignTokens.Color.surface, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
-                                    .strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
-                            }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Close")
-
+                    drawerCloseButton
                     Spacer(minLength: DesignTokens.Spacing.sm)
-
-                    Button("Tidy", action: beginOrganize)
-                        .buttonStyle(GrabbitButtonStyle())
-                        .disabled(organizePhase == .loading)
-                        .fixedSize(horizontal: true, vertical: false)
+                    if showsManualTidyButton {
+                        manualTidyButton
+                    }
                 }
             }
 
-            if locksExistingFields {
+            if showsManualStackedIdentity {
+                existingIdentityText
+            } else if locksExistingFields {
                 CaptureLockedProjectField(project: project, isLoading: organizePhase == .loading)
                 CaptureLockedFileNameField(name: name, isLoading: organizePhase == .loading)
             } else {
-                CaptureProjectField(project: $project, options: library.projectNames) {
+                CaptureProjectField(
+                    project: $project,
+                    options: library.projectNames,
+                    suggestedProject: perFieldProjectSuggestion,
+                    customMenu: mode == .perField,
+                    suggestionPending: fieldSuggestions.isPreparing(entryID),
+                    collapseWhen: nameFocused
+                ) {
                     nameFocused = true
                 }
-                CaptureFileNameField(name: $name, focus: $nameFocused, onSubmit: save)
+                CaptureFileNameField(
+                    name: $name,
+                    focus: $nameFocused,
+                    suggestion: perFieldNameSuggestion,
+                    onSubmit: save
+                )
             }
 
             if showsSuggestion {
-                suggestionFields
-                    .scaleEffect(organizePhase == .rejecting ? 0.96 : 1, anchor: .top)
-                    .opacity(organizePhase == .rejecting ? 0 : 1)
-            } else if organizePhase == .none {
+                Group {
+                    if mode == .manual {
+                        manualSuggestionFields
+                    } else {
+                        suggestionFields
+                    }
+                }
+                .scaleEffect(organizePhase == .rejecting ? 0.96 : 1, anchor: .top)
+                .opacity(organizePhase == .rejecting ? 0 : 1)
+            } else if mode == .manual, organizePhase == .loading {
+                manualLoadingFields
+            } else if usesLockedSuggestion, organizePhase == .none {
                 Text("No suggestions — set Project manually, or try Tidy again.")
                     .font(DesignTokens.Typography.font(size: 13))
                     .foregroundStyle(DesignTokens.Color.textSecondary)
@@ -127,9 +176,103 @@ struct CaptureIdentityDrawer: View {
         .padding(.top, DesignTokens.Spacing.xl)
         .padding(.bottom, DesignTokens.Spacing.lg)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignTokens.Color.surface.ignoresSafeArea(edges: .bottom))
-        .onAppear(perform: load)
+        .background {
+            UnevenRoundedRectangle(
+                topLeadingRadius: DesignTokens.Spacing.xl,
+                bottomLeadingRadius: 0,
+                bottomTrailingRadius: 0,
+                topTrailingRadius: DesignTokens.Spacing.xl,
+                style: .continuous
+            )
+            .fill(DesignTokens.Color.surface)
+            .ignoresSafeArea(edges: .bottom)
+        }
+        .onAppear(perform: start)
         .onDisappear { organizeTask?.cancel() }
+        .onChange(of: fieldSuggestions.outcome) { _, outcome in
+            applyFieldOutcome(outcome)
+        }
+    }
+
+    private var drawerCloseButton: some View {
+        Button(action: onClose) {
+            Image(systemName: "xmark")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(DesignTokens.Color.textPrimary)
+                .frame(width: 36, height: 36)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close")
+    }
+
+    private var manualTidyButton: some View {
+        Button(action: manualTidyAction) {
+            ZStack {
+                Text("Save")
+                    .opacity(organizePhase == .suggestion ? 1 : 0)
+                Text("Tidy")
+                    .opacity(organizePhase == .loading || organizePhase == .suggestion ? 0 : 1)
+                if organizePhase == .loading {
+                    RabbitHopLoader(size: .button)
+                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .buttonStyle(GrabbitButtonStyle(prominent: organizePhase == .suggestion))
+        .disabled(organizePhase == .loading || (organizePhase == .suggestion && !canAcceptSuggestion))
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel(manualTidyAccessibilityLabel)
+    }
+
+    private var manualTidyAccessibilityLabel: String {
+        switch organizePhase {
+        case .loading: "Tidying"
+        case .suggestion: "Save"
+        default: "Tidy"
+        }
+    }
+
+    private var existingIdentityText: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(projectLabel)
+                .font(DesignTokens.Typography.caption)
+                .foregroundStyle(DesignTokens.Color.textSecondary)
+                .lineLimit(1)
+            Text(nameLabel)
+                .font(DesignTokens.Typography.button)
+                .foregroundStyle(DesignTokens.Color.textPrimary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(projectLabel), \(nameLabel)")
+    }
+
+    private var projectLabel: String {
+        let trimmed = project.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "No project" : trimmed
+    }
+
+    private var nameLabel: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Untitled" : trimmed
+    }
+
+    private var manualSuggestionFields: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            CaptureProjectField(project: $suggestedProject, options: library.projectNames) {
+                suggestionNameFocused = true
+            }
+            CaptureFileNameField(name: $suggestedName, focus: $suggestionNameFocused)
+        }
+    }
+
+    private var manualLoadingFields: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            CaptureLockedProjectField(project: "", isLoading: true, placeholder: "Suggesting project")
+            CaptureLockedFileNameField(name: "", isLoading: true, placeholder: "Suggesting name", showsLoader: false)
+        }
     }
 
     private var suggestionFields: some View {
@@ -166,11 +309,51 @@ struct CaptureIdentityDrawer: View {
         .accessibilityLabel(label)
     }
 
+    private func start() {
+        load()
+        guard !didStartTidy else { return }
+        didStartTidy = true
+        let mode = experiments.tidyMode
+        presentedMode = mode
+        switch mode {
+        case .autoDrawer:
+            beginOrganize()
+        case .perField:
+            nameFocused = true
+            beginFieldSuggest()
+        case .manual:
+            nameFocused = false
+        case .dailyQueue:
+            nameFocused = true
+        }
+    }
+
     private func load() {
         let entry = library.entry(id: entryID)
         project = entry?.projectTag?.name ?? ""
         name = entry?.displayName ?? ""
-        nameFocused = true
+    }
+
+    private func manualTidyAction() {
+        if organizePhase == .suggestion {
+            acceptSuggestion()
+            if organizePhase == .idle { onClose() }
+            return
+        }
+        beginOrganize()
+    }
+
+    private func beginFieldSuggest() {
+        fieldSuggestions.prepare(entryID: entryID, library: library)
+        applyFieldOutcome(fieldSuggestions.outcome)
+    }
+
+    private func applyFieldOutcome(_ outcome: PerFieldSuggestionStore.Outcome?) {
+        guard mode == .perField, let outcome, outcome.entryID == entryID else { return }
+        suggestedName = outcome.name
+        suggestedProject = outcome.project
+        suggestedConfidence = outcome.confidence
+        suggestedFingerprint = outcome.fingerprint
     }
 
     private func beginOrganize() {
@@ -184,13 +367,25 @@ struct CaptureIdentityDrawer: View {
     }
 
     private func runOrganize() async {
-        guard let entry = library.entry(id: entryID),
-              let image = CaptureClassifier.cgImage(for: entry) else {
+        guard let fetched = await fetchSuggestion() else {
+            guard !Task.isCancelled else { return }
             withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
                 organizePhase = .none
             }
             return
         }
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+            suggestedName = fetched.suggestion.suggestedName ?? fetched.currentName
+            suggestedProject = fetched.suggestion.suggestedProject ?? ""
+            suggestedConfidence = fetched.suggestion.confidence
+            suggestedFingerprint = fetched.fingerprint
+            organizePhase = .suggestion
+        }
+    }
+
+    private func fetchSuggestion() async -> FetchedOrganizeSuggestion? {
+        guard let entry = library.entry(id: entryID),
+              let image = CaptureClassifier.cgImage(for: entry) else { return nil }
         let currentName = entry.displayName
         let projects = library.projectNames
         let siblings = library.siblingIndex(excluding: entryID)
@@ -200,20 +395,14 @@ struct CaptureIdentityDrawer: View {
             currentName: currentName,
             siblingNames: siblings
         )
-        guard !Task.isCancelled else { return }
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-            let suggestion = result?.suggestion
-            let usable = suggestion?.hasProject == true || suggestion?.hasRename == true
-            if let result, let suggestion, usable {
-                suggestedName = suggestion.suggestedName ?? currentName
-                suggestedProject = suggestion.suggestedProject ?? ""
-                suggestedConfidence = suggestion.confidence
-                suggestedFingerprint = result.fingerprint
-                organizePhase = .suggestion
-            } else {
-                organizePhase = .none
-            }
-        }
+        guard !Task.isCancelled, let result else { return nil }
+        let suggestion = result.suggestion
+        guard suggestion.hasProject || suggestion.hasRename else { return nil }
+        return FetchedOrganizeSuggestion(
+            suggestion: suggestion,
+            fingerprint: result.fingerprint,
+            currentName: currentName
+        )
     }
 
     private func acceptSuggestion() {
@@ -268,85 +457,308 @@ struct CaptureIdentityDrawer: View {
 struct CaptureProjectField: View {
     @Binding var project: String
     var options: [String]
+    var suggestedProject: String? = nil
+    var customMenu = false
+    var suggestionPending = false
+    var collapseWhen = false
     var onSubmit: () -> Void = {}
+
+    @State private var menuExpanded = false
+    @State private var menuContentHeight: CGFloat = 0
 
     private var sortedOptions: [String] {
         options.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
+    private var suggestedLabel: String? {
+        let trimmed = suggestedProject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    private var regularOptions: [String] {
+        guard let suggestedLabel else { return sortedOptions }
+        return sortedOptions.filter { $0.caseInsensitiveCompare(suggestedLabel) != .orderedSame }
+    }
+
+    private var showsSuggestedSlot: Bool {
+        suggestedLabel != nil || suggestionPending
+    }
+
     var body: some View {
-        HStack(spacing: 0) {
-            Image(systemName: "folder.fill")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(DesignTokens.Color.textSecondary)
-                .padding(.leading, DesignTokens.Spacing.md)
-                .accessibilityHidden(true)
-
-            TextField("No project", text: $project)
-                .font(DesignTokens.Typography.body)
-                .foregroundStyle(DesignTokens.Color.textPrimary)
-                .textInputAutocapitalization(.words)
-                .autocorrectionDisabled()
-                .submitLabel(.next)
-                .onSubmit(onSubmit)
-                .padding(.leading, DesignTokens.Spacing.sm)
-                .padding(.trailing, DesignTokens.Spacing.xs)
-                .accessibilityLabel("Project")
-
-            Rectangle()
-                .fill(DesignTokens.Color.separator)
-                .frame(width: 1, height: 22)
-                .accessibilityHidden(true)
-
-            Menu {
-                Button("No project") { project = "" }
-                if !sortedOptions.isEmpty {
-                    Divider()
-                }
-                ForEach(sortedOptions, id: \.self) { option in
-                    Button(option) { project = option }
-                }
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.xs) {
+            HStack(spacing: 0) {
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(DesignTokens.Color.textSecondary)
-                    .frame(width: 40, height: 48)
-                    .contentShape(Rectangle())
+                    .padding(.leading, DesignTokens.Spacing.md)
+                    .accessibilityHidden(true)
+
+                TextField("No project", text: $project)
+                    .font(DesignTokens.Typography.body)
+                    .foregroundStyle(DesignTokens.Color.textPrimary)
+                    .textInputAutocapitalization(.words)
+                    .autocorrectionDisabled()
+                    .submitLabel(.next)
+                    .onSubmit {
+                        menuExpanded = false
+                        onSubmit()
+                    }
+                    .padding(.leading, DesignTokens.Spacing.sm)
+                    .padding(.trailing, DesignTokens.Spacing.xs)
+                    .accessibilityLabel("Project")
+
+                Rectangle()
+                    .fill(DesignTokens.Color.separator)
+                    .frame(width: 1, height: 22)
+                    .accessibilityHidden(true)
+
+                if customMenu {
+                    Button {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                            menuExpanded.toggle()
+                        }
+                    } label: {
+                        Image(systemName: menuExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(DesignTokens.Color.textSecondary)
+                            .frame(width: 40, height: 48)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Choose project")
+                    .accessibilityValue(menuExpanded ? "Expanded" : "Collapsed")
+                } else {
+                    systemMenu
+                }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Choose project")
+            .captureFieldChrome()
+
+            if customMenu, menuExpanded {
+                customProjectMenu
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
         }
-        .captureFieldChrome()
+        .onChange(of: collapseWhen) { _, focused in
+            if focused { menuExpanded = false }
+        }
+    }
+
+    private var systemMenu: some View {
+        Menu {
+            if let suggestedLabel {
+                Button {
+                    project = suggestedLabel
+                } label: {
+                    Text("Suggested")
+                    Text(suggestedLabel)
+                }
+                Divider()
+            }
+            Button("No project") { project = "" }
+            if !regularOptions.isEmpty {
+                Divider()
+            }
+            ForEach(regularOptions, id: \.self) { option in
+                Button(option) { project = option }
+            }
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(DesignTokens.Color.textSecondary)
+                .frame(width: 40, height: 48)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Choose project")
+    }
+
+    private var customProjectMenu: some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
+        return Group {
+            if menuContentHeight > 280 {
+                ScrollView { measuredProjectMenuRows }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: 280)
+            } else {
+                measuredProjectMenuRows
+            }
+        }
+        .onPreferenceChange(ProjectMenuContentHeightKey.self) { menuContentHeight = $0 }
+        .background(DesignTokens.Color.surface, in: shape)
+        .overlay {
+            shape.strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.08), radius: 12, y: 6)
+    }
+
+    private var measuredProjectMenuRows: some View {
+        customProjectMenuRows
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: ProjectMenuContentHeightKey.self, value: proxy.size.height)
+                }
+            }
+    }
+
+    private var customProjectMenuRows: some View {
+        VStack(spacing: 0) {
+            if showsSuggestedSlot {
+                if let suggestedLabel {
+                    projectMenuRow(title: suggestedLabel, caption: "Suggested", selected: matches(suggestedLabel)) {
+                        choose(suggestedLabel)
+                    }
+                } else {
+                    CursorStyleShimmerText(
+                        text: "Suggesting",
+                        font: DesignTokens.Typography.body,
+                        lineLimit: 1,
+                        truncationMode: .tail,
+                        voiceOverLabel: "Suggesting a project"
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, DesignTokens.Spacing.md)
+                    .padding(.vertical, 12)
+                }
+                menuDivider
+            }
+
+            ForEach(regularOptions, id: \.self) { option in
+                projectMenuRow(title: option, selected: matches(option)) {
+                    choose(option)
+                }
+            }
+
+            if showsSuggestedSlot || !regularOptions.isEmpty {
+                menuDivider
+            }
+
+            projectMenuRow(
+                title: "No project",
+                selected: project.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                prominent: false
+            ) {
+                choose("")
+            }
+        }
+    }
+
+    private var menuDivider: some View {
+        Rectangle()
+            .fill(DesignTokens.Color.separator)
+            .frame(height: 1)
+            .accessibilityHidden(true)
+    }
+
+    private func projectMenuRow(
+        title: String,
+        caption: String? = nil,
+        selected: Bool,
+        prominent: Bool = true,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                VStack(alignment: .leading, spacing: 1) {
+                    if let caption {
+                        Text(caption)
+                            .font(DesignTokens.Typography.caption)
+                            .foregroundStyle(DesignTokens.Color.textSecondary)
+                    }
+                    Text(title)
+                        .font(DesignTokens.Typography.body)
+                        .foregroundStyle(prominent ? DesignTokens.Color.textPrimary : DesignTokens.Color.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: DesignTokens.Spacing.sm)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, DesignTokens.Spacing.md)
+            .padding(.vertical, caption == nil ? 12 : 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(caption == nil ? title : "\(caption ?? ""), \(title)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func matches(_ option: String) -> Bool {
+        project.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(option) == .orderedSame
+    }
+
+    private func choose(_ value: String) {
+        project = value
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+            menuExpanded = false
+        }
     }
 }
 
 struct CaptureFileNameField: View {
     @Binding var name: String
     var focus: FocusState<Bool>.Binding
+    var suggestion: String? = nil
     var onSubmit: () -> Void = {}
 
-    var body: some View {
-        TextField("Name", text: $name)
-            .font(DesignTokens.Typography.body)
-            .foregroundStyle(DesignTokens.Color.textPrimary)
-            .textInputAutocapitalization(.words)
-            .autocorrectionDisabled()
-            .focused(focus)
-            .submitLabel(.done)
-            .onSubmit(onSubmit)
-            .padding(.horizontal, DesignTokens.Spacing.md)
-            .captureFieldChrome()
-            .accessibilityLabel("File name")
+    private var completion: String? {
+        guard focus.wrappedValue else { return nil }
+        let trimmed = suggestion?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.caseInsensitiveCompare(name) == .orderedSame { return nil }
+        return trimmed
     }
+
+    var body: some View {
+        HStack(spacing: DesignTokens.Spacing.sm) {
+            TextField("Name", text: $name)
+                .font(DesignTokens.Typography.body)
+                .foregroundStyle(DesignTokens.Color.textPrimary)
+                .textInputAutocapitalization(.words)
+                .autocorrectionDisabled()
+                .focused(focus)
+                .submitLabel(.done)
+                .onSubmit(onSubmit)
+                .accessibilityLabel("File name")
+
+            if let completion {
+                Button {
+                    name = completion
+                } label: {
+                    Text(completion)
+                        .font(DesignTokens.Typography.font(size: 13))
+                        .foregroundStyle(DesignTokens.Color.textSecondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: 140, alignment: .trailing)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Use suggested name \(completion)")
+            }
+        }
+        .padding(.horizontal, DesignTokens.Spacing.md)
+        .captureFieldChrome()
+    }
+}
+
+private struct FetchedOrganizeSuggestion {
+    let suggestion: RenameSuggestion
+    let fingerprint: String
+    let currentName: String
 }
 
 private struct CaptureLockedProjectField: View {
     let project: String
     var isLoading: Bool
+    var placeholder = "No project"
 
     private var label: String {
         let trimmed = project.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "No project" : trimmed
+        return trimmed.isEmpty ? placeholder : trimmed
     }
 
     var body: some View {
@@ -381,10 +793,12 @@ private struct CaptureLockedProjectField: View {
 private struct CaptureLockedFileNameField: View {
     let name: String
     var isLoading: Bool
+    var placeholder = "Name"
+    var showsLoader = true
 
     private var label: String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Name" : trimmed
+        return trimmed.isEmpty ? placeholder : trimmed
     }
 
     var body: some View {
@@ -402,7 +816,7 @@ private struct CaptureLockedFileNameField: View {
             )
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if isLoading {
+            if isLoading, showsLoader {
                 RabbitHopLoader(size: .compact)
                     .foregroundStyle(DesignTokens.Color.textSecondary)
                     .accessibilityLabel("Tidying")
@@ -424,6 +838,13 @@ extension View {
             .overlay {
                 shape.strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
             }
+    }
+}
+
+private struct ProjectMenuContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 
@@ -452,6 +873,14 @@ private struct CaptureIdentityDrawerModifier: ViewModifier {
             content
                 .ignoresSafeArea(.keyboard, edges: .bottom)
                 .environment(\.identityDrawerOverlap, isPresented ? drawerHeight : 0)
+            if isPresented {
+                Color.black.opacity(0.2)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { isPresented = false }
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+            }
             if isPresented {
                 CaptureIdentityDrawer(entryID: entryID) {
                     isPresented = false

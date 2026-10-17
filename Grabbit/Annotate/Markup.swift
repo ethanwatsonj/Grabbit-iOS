@@ -57,6 +57,8 @@ struct Markup: Identifiable, Equatable {
     var text: String = ""
     /// Remote Slackmoji image. Empty for Unicode stickers.
     var stickerURL: String = ""
+    /// Radians, clockwise, around the rect's center in image space.
+    var rotation: CGFloat = 0
     var color: UInt32 = 0xFFFFFF
     var fontStyle: String = TextFontStyle.classic.rawValue
     var textAlignment: String = TextAlignmentStyle.center.rawValue
@@ -151,6 +153,13 @@ enum MarkupRenderer {
         if mark.kind == .text {
             TextMarkupDrawing.draw(mark, in: rect, canvasHeight: size.height, context: context)
             return
+        }
+        context.saveGState()
+        defer { context.restoreGState() }
+        if mark.rotation != 0 {
+            context.translateBy(x: rect.midX, y: rect.midY)
+            context.rotate(by: mark.rotation)
+            context.translateBy(x: -rect.midX, y: -rect.midY)
         }
         if !mark.stickerURL.isEmpty, let sticker = stickerImages[mark.stickerURL] ?? URL(string: mark.stickerURL).flatMap(SlackmojiImageCache.shared.cached) {
             sticker.draw(in: aspectFit(sticker.size, in: rect))

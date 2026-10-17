@@ -82,7 +82,7 @@ nonisolated enum AppleFMOrganize {
             let session = LanguageModelSession(model: sessionModel(), instructions: instructions)
             let first = try await generate(session: session, image: preview, text: ask)
             if let suggestion = suggestion(from: first, ocrText: ocrText) {
-                return suggestion
+                return splashFiling(suggestion, ocrText: ocrText, image: preview, existingProjects: existingProjects)
             }
             let retry = """
                 The previous filename repeated text from the screen. Replace suggestedName \
@@ -90,10 +90,97 @@ nonisolated enum AppleFMOrganize {
                 any line from the image or the OCR.
                 """
             let second = try await generate(session: session, image: nil, text: retry)
-            return suggestion(from: second, ocrText: ocrText, allowQuotedName: false)
+            guard let suggestion = suggestion(from: second, ocrText: ocrText, allowQuotedName: false) else {
+                return nil
+            }
+            return splashFiling(suggestion, ocrText: ocrText, image: preview, existingProjects: existingProjects)
         } catch {
             return nil
         }
+    }
+
+    /// A full-bleed color graphic reads as one product on screen, but the model only gets
+    /// text on iOS 26 and is told not to repeat it, so it copies some other folder and
+    /// leaves the filename empty. Use the headline and the measured color instead.
+    private static func splashFiling(
+        _ suggestion: RenameSuggestion,
+        ocrText: String,
+        image: CGImage,
+        existingProjects: [String]
+    ) -> RenameSuggestion {
+        guard let color = dominantColor(in: image), color.fraction >= 0.5 else { return suggestion }
+        let words = OrganizeNaming.headlineWords(in: ocrText)
+        guard !words.isEmpty else { return suggestion }
+        let matched = existingProjects.first { project in
+            words.contains { $0.caseInsensitiveCompare(project) == .orderedSame }
+        }
+        let proposed = suggestion.suggestedProject
+        let conflicts = proposed.map { projectConflicts($0, with: words) } == true
+        let project = matched ?? (conflicts ? words[0] : proposed)
+        guard !suggestion.hasRename else {
+            guard project != proposed else { return suggestion }
+            return RenameSuggestion(
+                suggestedName: suggestion.suggestedName,
+                suggestedProject: project,
+                confidence: suggestion.confidence
+            )
+        }
+        var parts = words
+        if let project, let first = parts.first, first.caseInsensitiveCompare(project) == .orderedSame {
+            parts[0] = project
+        }
+        parts.append(color.name.capitalized)
+        parts.append("Splash Art")
+        let name = OrganizeLabels.sanitizedLabel(parts.joined(separator: " "))
+        guard let name, OrganizeLabels.isStrongOrganizeFilename(name) else { return suggestion }
+        return RenameSuggestion(suggestedName: name, suggestedProject: project, confidence: suggestion.confidence)
+    }
+
+    private static func projectConflicts(_ project: String, with words: [String]) -> Bool {
+        let tokens = project.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let headline = Set(words.map { $0.lowercased() })
+        return !tokens.isEmpty && headline.isDisjoint(with: tokens)
+    }
+
+    private static func dominantColor(in image: CGImage) -> (name: String, fraction: Double)? {
+        let side = 24
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        guard let context = CGContext(
+            data: &pixels,
+            width: side,
+            height: side,
+            bitsPerComponent: 8,
+            bytesPerRow: side * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.interpolationQuality = .low
+        context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+
+        let names = ["red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"]
+        let hueUpperBounds: [Double] = [15, 40, 65, 165, 195, 255, 290, 345]
+        var counts = [Int](repeating: 0, count: names.count)
+        let total = side * side
+        for i in 0..<total {
+            let r = Double(pixels[i * 4]) / 255
+            let g = Double(pixels[i * 4 + 1]) / 255
+            let b = Double(pixels[i * 4 + 2]) / 255
+            let maxC = max(r, g, b)
+            let delta = maxC - min(r, g, b)
+            guard maxC > 0.2, delta / maxC > 0.35 else { continue }
+            var hue: Double
+            if maxC == r {
+                hue = 60 * ((g - b) / delta).truncatingRemainder(dividingBy: 6)
+            } else if maxC == g {
+                hue = 60 * ((b - r) / delta + 2)
+            } else {
+                hue = 60 * ((r - g) / delta + 4)
+            }
+            if hue < 0 { hue += 360 }
+            counts[hueUpperBounds.firstIndex { hue < $0 } ?? 0] += 1
+        }
+        guard let best = counts.indices.max(by: { counts[$0] < counts[$1] }) else { return nil }
+        return (names[best], Double(counts[best]) / Double(total))
     }
 
     private static func sessionModel() -> SystemLanguageModel {

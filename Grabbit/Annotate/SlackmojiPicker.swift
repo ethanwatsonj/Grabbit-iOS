@@ -14,16 +14,29 @@ struct SlackmojiPicker: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var category: String?
+    @State private var searchResults: [Slackmoji]?
+    @State private var isSearching = false
+    @State private var searchError: String?
 
     private let columns = [GridItem(.adaptive(minimum: 72), spacing: DesignTokens.Spacing.sm)]
 
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var source: [Slackmoji] {
+        if trimmedQuery.isEmpty { return catalog.entries }
+        return searchResults ?? []
+    }
+
+    private var categories: [String] {
+        var names = Set(source.map(\.categoryName))
+        if let category { names.insert(category) }
+        return names.sorted()
+    }
+
     private var visible: [Slackmoji] {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return catalog.entries.filter { item in
-            let matchesCategory = category == nil || item.categoryName == category
-            let matchesQuery = trimmed.isEmpty || item.name.localizedStandardContains(trimmed)
-            return matchesCategory && matchesQuery
-        }
+        source.filter { category == nil || $0.categoryName == category }
     }
 
     var body: some View {
@@ -43,6 +56,30 @@ struct SlackmojiPicker: View {
             }
         }
         .onAppear { catalog.loadIfNeeded() }
+        .task(id: trimmedQuery) { await runSearch(trimmedQuery) }
+    }
+
+    private func runSearch(_ text: String) async {
+        guard !text.isEmpty else {
+            searchResults = nil
+            searchError = nil
+            isSearching = false
+            return
+        }
+        isSearching = true
+        try? await Task.sleep(for: .milliseconds(300))
+        guard !Task.isCancelled else { return }
+        do {
+            let results = try await SlackmojiCatalog.search(text)
+            guard !Task.isCancelled else { return }
+            searchResults = results
+            searchError = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            searchResults = []
+            searchError = "Couldn't search Slackmojis."
+        }
+        isSearching = false
     }
 
     private var searchField: some View {
@@ -64,7 +101,7 @@ struct SlackmojiPicker: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: DesignTokens.Spacing.sm) {
                 chip("All", selected: category == nil) { category = nil }
-                ForEach(catalog.categories, id: \.self) { name in
+                ForEach(categories, id: \.self) { name in
                     chip(name, selected: category == name) { category = name }
                 }
             }
@@ -75,10 +112,17 @@ struct SlackmojiPicker: View {
 
     private var grid: some View {
         Group {
-            if catalog.entries.isEmpty, catalog.isLoading {
+            if !trimmedQuery.isEmpty, isSearching, visible.isEmpty {
+                ProgressView("Searching")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !trimmedQuery.isEmpty, let searchError, visible.isEmpty {
+                Text(searchError)
+                    .foregroundStyle(DesignTokens.Color.textSecondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if trimmedQuery.isEmpty, catalog.entries.isEmpty, catalog.isLoading {
                 ProgressView("Loading Slackmojis")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let errorMessage = catalog.errorMessage, catalog.entries.isEmpty {
+            } else if trimmedQuery.isEmpty, let errorMessage = catalog.errorMessage, catalog.entries.isEmpty {
                 Text(errorMessage)
                     .foregroundStyle(DesignTokens.Color.textSecondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)

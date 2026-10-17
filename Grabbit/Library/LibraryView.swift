@@ -8,6 +8,7 @@ import SwiftUI
 
 struct LibraryView: View {
     @EnvironmentObject private var library: LibraryStore
+    @EnvironmentObject private var experiments: ExperimentSettings
     @State private var projectFilter: String?
     @State private var showSettings = false
     @State private var organizeSession: OrganizeSession?
@@ -21,25 +22,28 @@ struct LibraryView: View {
     @State private var renameProjectFrom: String?
     @State private var renameProjectText = ""
     @State private var density: LibraryDensity = .pair
-    @State private var pinchStepped = false
-    /// Card kept fully visible while the grid opens from one column to two.
-    @State private var pairRevealAnchor: UUID?
-    /// 0 hides every other card, then eases to 1 over the shrink.
-    @State private var pairCompanionOpacity: Double = 1
-    @State private var suppressCompanionMotion = false
-    @State private var pairRevealGeneration = 0
-    @State private var scrolledID: UUID?
-    /// Top-leading card to keep on screen while a column change relayouts the grid.
-    @State private var preservedScrollAnchor: UUID?
-    @State private var preservingScrollAnchor = false
-    @State private var scrollAnchorGeneration = 0
-    /// Last real top-leading card, used if the scroll binding flickers during a pinch.
-    @State private var lastStableScrollID: UUID?
+    @State private var scrollPosition = ScrollPosition(idType: UUID.self)
+    /// Written on every scroll frame, so it is a plain reference that never invalidates the view.
+    @State private var tracker = LibraryScrollTracker()
+    /// Non-nil from the column change until the spring back to identity starts.
+    @State private var zoom: LibraryZoomTransform?
+    @State private var zoomFocusID: UUID?
+    /// Focus card's new slot in the scroll view's frame. Kept after `zoom` clears so the spring has a fixed pivot.
+    @State private var zoomPivot: CGPoint = .zero
+    @State private var zoomAnimating = false
+    /// True only while springing back, so the column change itself is never animated.
+    @State private var zoomSettling = false
+    /// Magnification at the last step, so one long pinch can step more than once.
+    @State private var pinchBaseline: CGFloat = 1
+    /// Rubber band when pinching past 1-up or 3-up.
+    @State private var edgeStretch: CGFloat = 1
     @State private var showNewProject = false
     @State private var newProjectText = ""
     @State private var showMediaPicker = false
     @State private var mediaItems: [PhotosPickerItem] = []
     @State private var bottomSafeInset: CGFloat = 0
+    @EnvironmentObject private var dailyQueue: DailyQueueStore
+    @State private var showDailyQueue = false
 
     private var visibleEntries: [LibraryEntry] {
         library.entries(in: projectFilter)
@@ -47,7 +51,7 @@ struct LibraryView: View {
 
     private var gridColumns: [GridItem] {
         Array(
-            repeating: GridItem(.flexible(minimum: 0), spacing: DesignTokens.Spacing.sm, alignment: .top),
+            repeating: GridItem(.flexible(minimum: 0), spacing: LibraryGridMetrics.spacing, alignment: .top),
             count: density.columnCount
         )
     }
@@ -68,79 +72,143 @@ struct LibraryView: View {
                     description: Text("Screenshots and recordings from the share sheet, screen recording, an attached folder, or the Photos Screenshots album show up here.")
                 )
             } else {
-                ScrollView(.vertical) {
-                    LazyVGrid(columns: gridColumns, spacing: DesignTokens.Spacing.sm) {
-                        ForEach(visibleEntries) { entry in
-                            captureCard(entry)
-                                .geometryGroup()
-                                .modifier(PairCompanionFade(
-                                    fades: fadesPairCompanion(entry.id),
-                                    opacity: pairCompanionOpacity,
-                                    suppressLayout: suppressCompanionMotion && fadesPairCompanion(entry.id),
-                                    density: density
-                                ))
-                        }
+                libraryScrollBehavior(
+                    ScrollView(.vertical) {
+                        captureGrid
                     }
-                    .scrollTargetLayout()
-                    .padding(.vertical, DesignTokens.Spacing.sm)
-                    .animation(LibraryMotion.density, value: density)
-                }
-                .contentMargins(.horizontal, DesignTokens.Spacing.md, for: .scrollContent)
-                // Pin to leading-column IDs so multi-column scrollPosition never shifts the grid left.
-                .scrollPosition(id: $scrolledID, anchor: .topLeading)
-                .transaction(value: isSelecting) { transaction in
-                    transaction.animation = nil
-                    transaction.disablesAnimations = true
-                }
-                .simultaneousGesture(pinchToChangeDensity)
-                .onChange(of: scrolledID) { _, newID in
-                    restoreOrPinScrollAnchor()
-                    if !preservingScrollAnchor,
-                       let newID,
-                       newID == leadingColumnID(near: newID, columns: density.columnCount) {
-                        lastStableScrollID = newID
-                    }
-                    warmNearbyThumbnails()
-                }
-                .onChange(of: density) { _, _ in
-                    restoreOrPinScrollAnchor()
-                    warmNearbyThumbnails()
-                }
-                .onChange(of: projectFilter) { _, _ in
-                    pinScrollIDToLeadingColumn()
-                    warmNearbyThumbnails()
-                }
-                .onAppear {
-                    pinScrollIDToLeadingColumn()
-                    warmNearbyThumbnails()
-                }
-                .sensoryFeedback(.selection, trigger: density)
+                )
             }
         }
     }
 
-    private var libraryChrome: some View {
-        VStack(spacing: 0) {
-            GrabbitTopBar(title: navigationTitle) {
-                Button {
-                    showSettings = true
-                } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(DesignTokens.Color.textPrimary)
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Settings")
-            } trailing: {
-                Button(isSelecting ? "Cancel" : "Select", action: toggleSelecting)
-                    .font(DesignTokens.Typography.font(size: 15, weight: .regular))
-                    .foregroundStyle(DesignTokens.Color.textSecondary)
-                    .padding(.trailing, DesignTokens.Spacing.md)
-                    .frame(minHeight: 44)
-                    .opacity(visibleEntries.isEmpty && !isSelecting ? 0.4 : 1)
-                    .disabled(visibleEntries.isEmpty && !isSelecting)
+    private var libraryTopBar: some View {
+        GrabbitTopBar(title: navigationTitle) {
+            Button {
+                showSettings = true
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(DesignTokens.Color.textPrimary)
+                    .frame(width: 44, height: 44)
             }
-            captureList
+            .accessibilityLabel("Settings")
+        } trailing: {
+            Button(isSelecting ? "Cancel" : "Select", action: toggleSelecting)
+                .font(DesignTokens.Typography.font(size: 15, weight: .regular))
+                .foregroundStyle(DesignTokens.Color.textSecondary)
+                .padding(.trailing, DesignTokens.Spacing.md)
+                .frame(minHeight: 44)
+                .opacity(visibleEntries.isEmpty && !isSelecting ? 0.4 : 1)
+                .disabled(visibleEntries.isEmpty && !isSelecting)
+        }
+    }
+
+    private var glassHeader: some View {
+        VStack(spacing: 0) {
+            libraryTopBar
+            projectChips
+        }
+        .background {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea(edges: .top)
+        }
+    }
+
+    /// Grid, empty state, and daily tidy panel, so they can move under the frosted header.
+    private var glassCaptureBase: some View {
+        libraryScrollBehavior(
+            ScrollView(.vertical) {
+                if visibleEntries.isEmpty {
+                    ContentUnavailableView(
+                        "No captures",
+                        systemImage: "photo.on.rectangle.angled",
+                        description: Text("Screenshots and recordings from the share sheet, screen recording, an attached folder, or the Photos Screenshots album show up here.")
+                    )
+                    .containerRelativeFrame(.vertical)
+                } else {
+                    captureGrid
+                }
+            }
+        )
+    }
+
+    /// Scroll position, pinch, and visibility tracking shared by both header styles.
+    private func libraryScrollBehavior(_ scroll: some View) -> some View {
+        scroll
+            .contentMargins(.horizontal, LibraryGridMetrics.margin, for: .scrollContent)
+            .scrollPosition($scrollPosition)
+            .onScrollGeometryChange(for: LibraryScrollTracker.Viewport.self) { geometry in
+                LibraryScrollTracker.Viewport(
+                    width: geometry.containerSize.width,
+                    height: geometry.containerSize.height,
+                    origin: CGPoint(x: geometry.contentInsets.leading, y: geometry.contentInsets.top)
+                )
+            } action: { _, viewport in
+                tracker.viewport = viewport
+            }
+            .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.5) { ids in
+                tracker.visibleIDs = Set(ids)
+                warmNearbyThumbnails()
+            }
+            .transaction(value: isSelecting) { transaction in
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+            .libraryZoom(zoom, pivot: zoomPivot, animation: zoomSpring)
+            .scaleEffect(edgeStretch, anchor: .top)
+            .simultaneousGesture(pinchToChangeDensity)
+            .onChange(of: projectFilter) { _, _ in
+                zoom = nil
+                zoomFocusID = nil
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) {
+                    scrollPosition.scrollTo(edge: .top)
+                }
+                warmNearbyThumbnails()
+            }
+            .onAppear(perform: warmNearbyThumbnails)
+            .sensoryFeedback(.selection, trigger: density)
+    }
+
+    private var captureGrid: some View {
+        LazyVGrid(columns: gridColumns, spacing: LibraryGridMetrics.spacing) {
+            ForEach(visibleEntries) { entry in
+                captureCard(entry)
+                    .geometryGroup()
+                    .libraryZoomCompanion(zoom, isFocus: entry.id == zoomFocusID, animation: zoomSpring)
+                    .onGeometryChange(for: CGRect.self) { proxy in
+                        proxy.frame(in: .scrollView)
+                    } action: { frame in
+                        recordFrame(frame, for: entry.id)
+                    }
+                    .onAppear { tracker.cardAppeared(entry.id) }
+                    .onDisappear { tracker.cardDisappeared(entry.id) }
+                    // Cells the lazy grid drops during the spring would otherwise fade out at their old slots.
+                    .transition(.identity)
+            }
+        }
+        .scrollTargetLayout()
+        // A fresh grid per density: cached cells from the old column count otherwise linger at stale slots mid-zoom.
+        .id(density)
+        .padding(.vertical, LibraryGridMetrics.spacing)
+        .padding(.bottom, showsDailyQueueButton ? 72 : 0)
+    }
+
+    private var libraryChrome: some View {
+        Group {
+            if experiments.libraryHeaderStyle == .glass {
+                glassCaptureBase
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        glassHeader
+                    }
+            } else {
+                VStack(spacing: 0) {
+                    libraryTopBar
+                    captureList
+                }
+            }
         }
             .background(DesignTokens.Color.background.ignoresSafeArea(edges: [.top, .bottom]))
             .toolbar(.hidden, for: .navigationBar)
@@ -178,7 +246,16 @@ struct LibraryView: View {
                         .transition(.scale.combined(with: .opacity))
                 }
             }
+            .overlay(alignment: .bottom) {
+                if showsDailyQueueButton {
+                    dailyQueueButton
+                        .padding(.bottom, DesignTokens.Spacing.lg)
+                        .offset(y: bottomSafeInset)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
             .animation(.spring(response: 0.32, dampingFraction: 0.86), value: isSelecting)
+            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: showsDailyQueueButton)
             .photosPicker(
                 isPresented: $showMediaPicker,
                 selection: $mediaItems,
@@ -187,6 +264,9 @@ struct LibraryView: View {
             .onChange(of: mediaItems) { _, items in
                 importPickedItems(items)
             }
+            .overlay { dailyQueueScrim }
+            .overlay(alignment: .bottom) { dailyQueueDrawer }
+            .animation(.spring(response: 0.34, dampingFraction: 0.9), value: showDailyQueue)
             .overlay { newProjectScrim }
             .overlay(alignment: .bottom) { newProjectDrawer }
             .animation(.spring(response: 0.34, dampingFraction: 0.9), value: showNewProject)
@@ -243,6 +323,71 @@ struct LibraryView: View {
                 Button("Save", action: saveProjectRename)
                 Button("Cancel", role: .cancel) {}
             }
+            .onChange(of: experiments.tidyMode) { _, mode in
+                if mode != .dailyQueue { showDailyQueue = false }
+            }
+    }
+
+    private var showsDailyQueueButton: Bool {
+        guard experiments.tidyMode == .dailyQueue, projectFilter == nil, !isSelecting, !showDailyQueue else { return false }
+        return !dailyQueue.drafts.isEmpty || (dailyQueue.isAllSet && dailyQueue.hasMoreCandidates)
+    }
+
+    private var dailyQueueButton: some View {
+        Button {
+            showDailyQueue = true
+        } label: {
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                Image(systemName: dailyQueue.isAllSet ? "tray" : "tray.full")
+                    .font(.system(size: 15, weight: .semibold))
+                Text("Daily queue")
+                Group {
+                    if dailyQueue.isAllSet {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .bold))
+                    } else {
+                        Text("\(dailyQueue.drafts.count)")
+                            .font(DesignTokens.Typography.font(size: 13, weight: .semibold))
+                    }
+                }
+                .foregroundStyle(DesignTokens.Color.textSecondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(DesignTokens.Color.field, in: Capsule())
+            }
+            .font(DesignTokens.Typography.button)
+            .foregroundStyle(DesignTokens.Color.textPrimary)
+            .padding(.leading, DesignTokens.Spacing.lg)
+            .padding(.trailing, DesignTokens.Spacing.sm)
+            .frame(minHeight: 48)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(dailyQueue.isAllSet ? "Daily queue, all set" : "Daily queue, \(dailyQueue.drafts.count) captures")
+    }
+
+    @ViewBuilder
+    private var dailyQueueScrim: some View {
+        if showDailyQueue {
+            Color.black.opacity(0.32)
+                .ignoresSafeArea()
+                .onTapGesture { showDailyQueue = false }
+                .transition(.opacity)
+        }
+    }
+
+    @ViewBuilder
+    private var dailyQueueDrawer: some View {
+        if showDailyQueue {
+            DailyQueueDrawer {
+                showDailyQueue = false
+            }
+            .transition(.move(edge: .bottom))
+        }
     }
 
     @ViewBuilder
@@ -313,8 +458,9 @@ struct LibraryView: View {
                 showMediaPicker = true
             }
         } label: {
-            GrabbitAddButtonLabel()
+            GrabbitAddButtonLabel(glass: experiments.libraryHeaderStyle == .glass)
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("Add")
     }
 
@@ -370,44 +516,139 @@ struct LibraryView: View {
     }
 
     private var pinchToChangeDensity: some Gesture {
-        MagnificationGesture()
-            .onChanged { scale in
-                guard !pinchStepped, let next = density.stepped(byMagnification: scale) else { return }
-                pinchStepped = true
-                let focalID = scrolledID ?? lastStableScrollID
-                if density == .single, next == .pair {
-                    pairRevealGeneration += 1
-                    let generation = pairRevealGeneration
-                    pairRevealAnchor = focalID ?? visibleEntries.first?.id
-                    suppressCompanionMotion = true
-                    var hidden = Transaction()
-                    hidden.disablesAnimations = true
-                    withTransaction(hidden) {
-                        pairCompanionOpacity = 0
-                    }
-                    Task { @MainActor in
-                        await Task.yield()
-                        guard generation == pairRevealGeneration else { return }
-                        withAnimation(LibraryMotion.companionReveal) {
-                            pairCompanionOpacity = 1
-                        }
-                        try? await Task.sleep(for: .milliseconds(LibraryMotion.companionHold))
-                        guard generation == pairRevealGeneration else { return }
-                        suppressCompanionMotion = false
-                        pairRevealAnchor = nil
-                    }
-                } else {
-                    pairRevealGeneration += 1
-                    pairRevealAnchor = nil
-                    pairCompanionOpacity = 1
-                    suppressCompanionMotion = false
+        MagnifyGesture()
+            .onChanged { value in
+                let ratio = value.magnification / pinchBaseline
+                if let next = density.stepped(byMagnification: ratio) {
+                    guard !zoomAnimating else { return }
+                    pinchBaseline = value.magnification
+                    edgeStretch = 1
+                    step(to: next)
+                } else if !zoomAnimating {
+                    edgeStretch = LibraryDensity.edgeStretch(density, ratio: ratio)
                 }
-                let anchor = leadingColumnID(near: focalID, columns: next.columnCount)
-                preserveScrollAnchor(anchor, alongsideDensity: next)
             }
             .onEnded { _ in
-                pinchStepped = false
+                pinchBaseline = 1
+                if edgeStretch != 1 {
+                    withAnimation(LibraryMotion.edge) {
+                        edgeStretch = 1
+                    }
+                }
             }
+    }
+
+    /// The focus card's row lands at the top, then the grid springs from the focus card's old frame to its new slot.
+    private func step(to next: LibraryDensity) {
+        let entries = visibleEntries
+        let focus = focusCard(in: entries)
+        let columns = next.columnCount
+        // No animation, but transitions that carry their own (captions) still fade.
+        let commit = Transaction(animation: nil)
+
+        guard let focus,
+              let oldFrame = tracker.onScreenFrame(entries[focus].id),
+              tracker.viewport.width > 0
+        else {
+            withTransaction(commit) { density = next }
+            return
+        }
+
+        let rowStart = focus - focus % columns
+        let newFrame = LibraryGridMetrics.slotFrame(
+            index: focus,
+            columns: columns,
+            viewport: tracker.viewport
+        )
+        tracker.pendingFocusID = entries[focus].id
+        tracker.zoomAnchorID = entries[focus].id
+        tracker.predictedFocusFrame = newFrame
+        zoomAnimating = true
+        let start = LibraryZoomTransform(
+            from: tracker.viewport.frameRect(oldFrame),
+            to: tracker.viewport.frameRect(newFrame)
+        )
+        withTransaction(commit) {
+            density = next
+            zoomFocusID = entries[focus].id
+            zoom = start
+            zoomPivot = start.destination.origin
+            scrollPosition.scrollTo(id: entries[rowStart].id, anchor: .top)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(LibraryMotion.settleFallback))
+            settleFromMeasuredSlot()
+        }
+    }
+
+    /// Springs the grid back to identity. The start transform must already be laid out, or the spring has nothing to animate from.
+    private func settleZoom() {
+        guard tracker.pendingFocusID != nil else { return }
+        tracker.pendingFocusID = nil
+        tracker.predictedFocusFrame = nil
+        zoomSettling = true
+        zoom = nil
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(LibraryMotion.zoomDuration))
+            zoomSettling = false
+            zoomAnimating = false
+            zoomFocusID = nil
+            warmNearbyThumbnails()
+        }
+    }
+
+    private var zoomSpring: Animation? {
+        zoomSettling ? LibraryMotion.zoom : nil
+    }
+
+    /// Top-left card that is at least half on screen.
+    /// Back-to-back steps keep the previous focus while it is still in the top row, so snapping to row starts does not drift.
+    private func focusCard(in entries: [LibraryEntry]) -> Int? {
+        guard let top = entries.firstIndex(where: { tracker.onScreenFrame($0.id) != nil }) else { return nil }
+        let rowEnd = top - top % density.columnCount + density.columnCount
+        if let anchor = tracker.zoomAnchorID,
+           let index = entries.firstIndex(where: { $0.id == anchor }),
+           index >= top, index < rowEnd,
+           tracker.onScreenFrame(anchor) != nil {
+            return index
+        }
+        return top
+    }
+
+    /// The focus card reaching its predicted slot starts the spring.
+    /// Passes before the scroll lands report other positions, so those are ignored.
+    private func recordFrame(_ frame: CGRect, for id: UUID) {
+        guard frame.minX.isFinite, frame.minY.isFinite, frame.width.isFinite, frame.width > 0 else { return }
+        tracker.frames[id] = frame
+        guard id == tracker.pendingFocusID, let predicted = tracker.predictedFocusFrame else { return }
+        if LibraryGridMetrics.sameSlot(frame, predicted) {
+            settleZoom()
+        }
+    }
+
+    /// Near the end of the list the scroll is clamped, so the focus card never reaches the predicted slot.
+    /// Retarget to where it did land, then spring one runloop later so the corrected start is laid out first.
+    private func settleFromMeasuredSlot() {
+        guard let id = tracker.pendingFocusID, let zoom else { return }
+        guard let predicted = tracker.predictedFocusFrame,
+              let landed = tracker.frames[id],
+              abs(landed.width - predicted.width) < 1,
+              !LibraryGridMetrics.sameSlot(landed, predicted)
+        else {
+            settleZoom()
+            return
+        }
+        let retargeted = zoom.retargeted(to: tracker.viewport.frameRect(landed))
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            self.zoom = retargeted
+            zoomPivot = retargeted.destination.origin
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1))
+            settleZoom()
+        }
     }
 
     private var navigationTitle: String {
@@ -461,7 +702,9 @@ struct LibraryView: View {
         captureButton(entry)
             .contextMenu {
                 if !isSelecting {
-                    Button("Tidy") { organizeSession = OrganizeSession(entryIDs: [entry.id]) }
+                    if experiments.tidyMode == .manual {
+                        Button("Tidy") { organizeSession = OrganizeSession(entryIDs: [entry.id]) }
+                    }
                     Button("Rename") {
                         renameTarget = entry
                         renameText = entry.displayName
@@ -490,8 +733,15 @@ struct LibraryView: View {
                 annotateID = entry.id
             }
         } label: {
+            let selected = isSelecting && selectedIDs.contains(entry.id)
             VStack(alignment: .leading, spacing: density.showsCaption ? 6 : 0) {
                 thumbnail(entry)
+                    .overlay {
+                        thumbnailShape
+                            .fill(.white.opacity(selected ? 0.28 : 0))
+                            .allowsHitTesting(false)
+                    }
+                    .animation(.easeOut(duration: 0.16), value: selected)
                 if density.showsCaption {
                     Text(entry.displayName)
                         .font(DesignTokens.Typography.font(size: 13, weight: .semibold))
@@ -499,24 +749,19 @@ struct LibraryView: View {
                         .lineLimit(2)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.opacity.animation(LibraryMotion.caption))
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .overlay(alignment: .topTrailing) {
-                if isSelecting, selectedIDs.contains(entry.id) {
+                if selected {
                     selectionBadge
                         .padding(6)
                 }
             }
         }
         .buttonStyle(.plain)
-    }
-
-    /// Cards other than the one on screen fade in when the grid opens from one column to two.
-    private func fadesPairCompanion(_ id: UUID) -> Bool {
-        guard density == .pair, let pairRevealAnchor else { return false }
-        return id != pairRevealAnchor
     }
 
     private var selectionBadge: some View {
@@ -527,83 +772,11 @@ struct LibraryView: View {
             .accessibilityLabel("Selected")
     }
 
-    /// Keeps the card at the top-left on screen while the column count changes.
-    /// A density relayout can momentarily clear `scrolledID`; pinning that empty value used to jump to the first item.
-    private func preserveScrollAnchor(_ anchor: UUID?, alongsideDensity next: LibraryDensity) {
-        scrollAnchorGeneration += 1
-        let generation = scrollAnchorGeneration
-        preservedScrollAnchor = anchor
-        preservingScrollAnchor = true
-        if let anchor {
-            lastStableScrollID = anchor
-        }
-        // Move the column change and the top-left card together. Corrections below stay unanimated so a relayout cannot ease toward the top.
-        withAnimation(LibraryMotion.density) {
-            density = next
-            scrolledID = anchor
-        }
-        Task { @MainActor in
-            await Task.yield()
-            guard generation == scrollAnchorGeneration else { return }
-            restorePreservedScrollAnchor()
-            try? await Task.sleep(for: .milliseconds(LibraryMotion.densitySettle))
-            guard generation == scrollAnchorGeneration else { return }
-            restorePreservedScrollAnchor()
-            try? await Task.sleep(for: .milliseconds(80))
-            guard generation == scrollAnchorGeneration else { return }
-            preservingScrollAnchor = false
-            preservedScrollAnchor = nil
-            pinScrollIDToLeadingColumn()
-            warmNearbyThumbnails()
-        }
-    }
-
-    private func restoreOrPinScrollAnchor() {
-        if preservingScrollAnchor {
-            restorePreservedScrollAnchor()
-        } else {
-            pinScrollIDToLeadingColumn()
-        }
-    }
-
-    private func restorePreservedScrollAnchor() {
-        guard let preservedScrollAnchor, scrolledID != preservedScrollAnchor else { return }
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            scrolledID = preservedScrollAnchor
-        }
-    }
-
-    /// Multi-column `scrollPosition` must target a leading-column card; a right-column ID shifts the grid off the left edge.
-    private func pinScrollIDToLeadingColumn() {
-        let pinned = leadingColumnID(near: scrolledID, columns: density.columnCount)
-        guard let pinned, scrolledID != pinned else { return }
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            scrolledID = pinned
-        }
-    }
-
-    /// Leading card of the row that contains `id` at `columns`. A missing id stays unset so a transient clear cannot jump to the top.
-    private func leadingColumnID(near id: UUID?, columns: Int) -> UUID? {
-        let entries = visibleEntries
-        guard !entries.isEmpty, let id else { return nil }
-        guard let index = entries.firstIndex(where: { $0.id == id }) else {
-            return entries[0].id
-        }
-        let columns = max(columns, 1)
-        guard columns > 1 else { return entries[index].id }
-        return entries[index - (index % columns)].id
-    }
-
-    /// Decodes the cards about to enter the two-column grid so the shrink does not stall on disk.
+    /// Decodes the cards about to enter a denser grid so the zoom does not stall on disk.
     private func warmNearbyThumbnails() {
         let entries = visibleEntries
         guard !entries.isEmpty else { return }
-        let anchorID = (preservingScrollAnchor ? preservedScrollAnchor : nil) ?? scrolledID ?? lastStableScrollID
-        let start = entries.firstIndex { $0.id == (anchorID ?? entries.first?.id) } ?? 0
+        let start = entries.firstIndex { tracker.visibleIDs.contains($0.id) } ?? 0
         let lookahead = density == .single ? 10 : 16
         let end = min(entries.count, start + lookahead)
         let urls = entries[start..<end].compactMap(\.thumbnailURL)
@@ -752,29 +925,15 @@ private struct PickedMediaFile: Transferable {
     }
 }
 
-/// Fades every card except the current one-up card as the grid opens to two columns.
-private struct PairCompanionFade: ViewModifier {
-    var fades: Bool
-    var opacity: Double
-    var suppressLayout: Bool
-    var density: LibraryDensity
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(fades ? opacity : 1)
-            .scaleEffect(fades ? 0.94 + 0.06 * opacity : 1, anchor: .center)
-            .animation(suppressLayout ? nil : LibraryMotion.density, value: density)
-    }
-}
-
 private enum LibraryMotion {
-    /// Short, critically damped spring so the column change starts immediately and settles cleanly.
-    static let density = Animation.spring(response: 0.28, dampingFraction: 0.9)
-    /// Companions fade in with the shrink instead of trailing it.
-    static let companionReveal = Animation.easeOut(duration: 0.2)
-    static let companionHold: UInt64 = 340
-    /// Long enough for the density spring to finish before releasing the scroll anchor.
-    static let densitySettle: UInt64 = 520
+    /// No bounce, so the focus card lands in its slot without overshooting a neighbor.
+    static let zoom = Animation.snappy(duration: 0.3)
+    /// Spring length plus its settle tail, before the next step can start.
+    static let zoomDuration = 340
+    static let edge = Animation.snappy(duration: 0.25)
+    static let caption = Animation.easeOut(duration: 0.18)
+    /// Starts the spring if the focus card never reports a new frame.
+    static let settleFallback = 60
 }
 
 private enum ThumbnailCache {
@@ -805,40 +964,5 @@ private enum ThumbnailCache {
                 }
             }
         }
-    }
-}
-
-private enum LibraryDensity: Equatable {
-    case single
-    case pair
-    case triple
-
-    var columnCount: Int {
-        switch self {
-        case .single: 1
-        case .pair: 2
-        case .triple: 3
-        }
-    }
-
-    var showsCaption: Bool { self != .triple }
-
-    /// Spread zooms toward fewer, larger cards. Pinch zooms toward the dense grid.
-    func stepped(byMagnification scale: CGFloat) -> LibraryDensity? {
-        if scale > 1.12 {
-            switch self {
-            case .triple: return .pair
-            case .pair: return .single
-            case .single: return nil
-            }
-        }
-        if scale < 0.88 {
-            switch self {
-            case .single: return .pair
-            case .pair: return .triple
-            case .triple: return nil
-            }
-        }
-        return nil
     }
 }

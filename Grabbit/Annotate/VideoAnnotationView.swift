@@ -280,6 +280,7 @@ struct VideoAnnotationView: View {
 
     private func load() {
         guard let entry = library.entry(id: entryID) else { return }
+        PerFieldSuggestionStore.shared.prepare(entryID: entryID, library: library)
         let item = AVPlayerItem(url: entry.fileURL)
         let player = AVPlayer(playerItem: item)
         self.player = player
