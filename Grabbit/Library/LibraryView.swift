@@ -138,8 +138,9 @@ struct LibraryView: View {
     /// Scroll position, pinch, and visibility tracking shared by both header styles.
     private func libraryScrollBehavior(_ scroll: some View) -> some View {
         scroll
-            // Top margin stays when a row is scrolled to the top, so a zoom lands with space above the card.
-            .contentMargins(.top.union(.horizontal), LibraryGridMetrics.margin, for: .scrollContent)
+            // Horizontal only. A top contentMargin adds on top of the safe-area inset (glass header
+            // or a post-zoom safe-area change), which grows into a large gap under the chips.
+            .contentMargins(.horizontal, LibraryGridMetrics.margin, for: .scrollContent)
             .scrollPosition($scrollPosition)
             .onScrollGeometryChange(for: LibraryScrollTracker.Viewport.self) { geometry in
                 LibraryScrollTracker.Viewport(
@@ -342,6 +343,8 @@ struct LibraryView: View {
         .scrollTargetLayout()
         // A fresh grid per density: cached cells from the old column count otherwise linger at stale slots mid-zoom.
         .id(density)
+        // Top padding (not contentMargins) so spacing under the chips stays a single regular gap after zoom.
+        .padding(.top, LibraryGridMetrics.spacing)
         .padding(.bottom, LibraryGridMetrics.spacing)
         // Reserve space with padding (not safeAreaInset) so select / organize bar never resizes the scroll view.
         .padding(.bottom, libraryBottomContentInset)
@@ -760,7 +763,7 @@ struct LibraryView: View {
             }
     }
 
-    /// The focus card's row lands just below the top margin, then the grid springs from the focus card's old frame to its new slot.
+    /// The focus card's row lands at the top, then the grid springs from the focus card's old frame to its new slot.
     private func step(to next: LibraryDensity) {
         let entries = visibleEntries
         let focus = focusCard(in: entries)
@@ -777,10 +780,13 @@ struct LibraryView: View {
         }
 
         let rowStart = focus - focus % columns
+        // First row keeps the grid's top padding; mid-list rows pin flush to the visible top.
+        let topPadding = rowStart == 0 ? LibraryGridMetrics.spacing : 0
         let newFrame = LibraryGridMetrics.slotFrame(
             index: focus,
             columns: columns,
-            viewport: tracker.viewport
+            viewport: tracker.viewport,
+            topPadding: topPadding
         )
         tracker.pendingFocusID = entries[focus].id
         tracker.zoomAnchorID = entries[focus].id
@@ -795,7 +801,12 @@ struct LibraryView: View {
             zoomFocusID = entries[focus].id
             zoom = start
             zoomPivot = start.destination.origin
-            scrollPosition.scrollTo(id: entries[rowStart].id, anchor: .top)
+            if rowStart == 0 {
+                // Edge scroll keeps the normal top gap; id+.top would scroll the padding away.
+                scrollPosition.scrollTo(edge: .top)
+            } else {
+                scrollPosition.scrollTo(id: entries[rowStart].id, anchor: .top)
+            }
         }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(LibraryMotion.settleFallback))
@@ -815,7 +826,21 @@ struct LibraryView: View {
             zoomSettling = false
             zoomAnimating = false
             zoomFocusID = nil
+            repairTopSpacingIfNeeded()
             warmNearbyThumbnails()
+        }
+    }
+
+    /// If a column change left the first cards pushed down, snap back to the real top.
+    private func repairTopSpacingIfNeeded() {
+        let entries = visibleEntries
+        guard let first = entries.first, let frame = tracker.frames[first.id] else { return }
+        // Only repair when the list start is on screen but sitting well below the normal top padding.
+        guard frame.minY > LibraryGridMetrics.spacing + 8 else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            scrollPosition.scrollTo(edge: .top)
         }
     }
 

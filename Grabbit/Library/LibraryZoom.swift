@@ -62,16 +62,21 @@ enum LibraryGridMetrics {
     static let spacing = DesignTokens.Spacing.sm
 
     /// Where card `index` lands once its row is scrolled to the top of the viewport.
-    /// `viewport.width` already excludes the content margins, and `.scrollView` starts inside them,
-    /// so y = 0 is already below the top margin.
-    static func slotFrame(index: Int, columns: Int, viewport: LibraryScrollTracker.Viewport) -> CGRect {
+    /// `viewport.width` already excludes the content margins. Pass `topPadding` when the first
+    /// row stays at the true content top (grid padding), otherwise `0` for a mid-list pin.
+    static func slotFrame(
+        index: Int,
+        columns: Int,
+        viewport: LibraryScrollTracker.Viewport,
+        topPadding: CGFloat = 0
+    ) -> CGRect {
         let columns = max(columns, 1)
         let usable = viewport.width - spacing * CGFloat(columns - 1)
         let width = max(usable / CGFloat(columns), 1)
         let column = CGFloat(index % columns)
         return CGRect(
             x: column * (width + spacing),
-            y: 0,
+            y: topPadding,
             width: width,
             height: width
         )
@@ -197,11 +202,13 @@ extension View {
     }
 
     /// One transform for the whole viewport, so every visible card moves as one surface.
-    /// Masking first keeps the lazy grid's cached off-screen cells, which can hold stale slots, out of view while zooming in.
-    /// The masks reach into the safe areas so content still runs under a glass header.
+    /// Clipping first keeps the lazy grid's cached off-screen cells, which can hold stale slots, out of view while zooming in.
+    /// Clip to layout bounds (not `ignoresSafeArea` masks): those can make ScrollView pick up an extra
+    /// top content inset after a column change, leaving a header-sized gap under the chips.
+    /// Glass already draws under the frosted header via `safeAreaInset`, so bounds include that region.
     /// `animation` is scoped to the transform: the grid's own late layout fixes must not slide with the spring.
     func libraryZoom(_ zoom: LibraryZoomTransform?, pivot: CGPoint, animation: Animation?) -> some View {
-        mask { Rectangle().ignoresSafeArea() }
+        clipped()
             .animation(animation) { content in
                 content.modifier(LibraryZoomEffect(
                     scale: zoom?.scale ?? 1,
@@ -209,6 +216,6 @@ extension View {
                     pivot: pivot
                 ))
             }
-            .mask { Rectangle().ignoresSafeArea() }
+            .clipped()
     }
 }
