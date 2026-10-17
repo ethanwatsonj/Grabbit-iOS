@@ -62,8 +62,6 @@ struct ScreenshotAnnotationView: View {
     @State private var sharePayload: SharePayload?
     @State private var sharing = false
 
-    private let emojis = ["😀", "👍", "❤️", "🔥", "✅", "👀", "⭐️", "💡"]
-
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -207,7 +205,10 @@ struct ScreenshotAnnotationView: View {
                 if previous == .crop, tool != .crop {
                     commitPendingCropIfNeeded()
                 }
-                if tool == .emoji { SlackmojiCatalog.shared.loadIfNeeded() }
+                if tool == .emoji {
+                    SlackmojiCatalog.shared.loadIfNeeded()
+                    ensureStickerSelection()
+                }
             }
             .onChange(of: experiments.imageToolbarMode) { _, mode in
                 guard mode == .drag else { return }
@@ -230,6 +231,8 @@ struct ScreenshotAnnotationView: View {
                     showSlackmojiPicker = false
                     refreshStickerImages(including: item.imageURL)
                 }
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
             .onAppear(perform: load)
         }
@@ -295,41 +298,17 @@ struct ScreenshotAnnotationView: View {
     }
 
     private var emojiStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                ForEach(emojis, id: \.self) { item in
-                    Button(item) {
-                        emoji = item
-                        stickerURL = ""
-                    }
-                    .font(.title2)
-                    .padding(6)
-                    .background(
-                        stickerURL.isEmpty && item == emoji ? DesignTokens.Color.primary.opacity(0.35) : Color.clear,
-                        in: Circle()
-                    )
-                }
-                if let selected = URL(string: stickerURL), !stickerURL.isEmpty {
-                    SlackmojiThumbnail(url: selected)
-                        .frame(width: 28, height: 28)
-                        .padding(6)
-                        .background(DesignTokens.Color.primary.opacity(0.35), in: Circle())
-                        .accessibilityLabel(emoji)
-                }
-                Button {
-                    showSlackmojiPicker = true
-                } label: {
-                    Image(systemName: "square.grid.2x2")
-                        .font(.body.weight(.semibold))
-                        .frame(width: 32, height: 32)
-                }
-                .accessibilityLabel("Slackmojis")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-        }
-        .background(DesignTokens.Color.surface)
-        .onAppear { SlackmojiCatalog.shared.loadIfNeeded() }
+        StickerPreviewStrip(
+            selectedURL: $stickerURL,
+            selectedName: $emoji,
+            onOpenLibrary: { showSlackmojiPicker = true }
+        )
+    }
+
+    private func ensureStickerSelection() {
+        guard stickerURL.isEmpty, let first = SlackmojiCatalog.shared.entries.first else { return }
+        emoji = first.name
+        stickerURL = first.imageURL.absoluteString
     }
 
     private var dragPlacesAssets: Bool {
@@ -399,8 +378,14 @@ struct ScreenshotAnnotationView: View {
                 .foregroundStyle(.white)
                 .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
         case .emoji:
-            Text("😀")
-                .font(.system(size: max(36, min(frame.width, frame.height) * 0.12)))
+            let side = max(36, min(frame.width, frame.height) * 0.12)
+            if let url = URL(string: stickerURL), !stickerURL.isEmpty {
+                SlackmojiThumbnail(url: url)
+                    .frame(width: side, height: side)
+            } else {
+                Text(emoji.isEmpty ? "😀" : emoji)
+                    .font(.system(size: side))
+            }
         case .spotlight:
             let side = max(72, min(frame.width, frame.height) * 0.28)
             RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -445,9 +430,17 @@ struct ScreenshotAnnotationView: View {
             marks.append(mark)
             selectedID = mark.id
         case .emoji:
-            let mark = Markup(kind: .emoji, rect: placedStickerRect(at: point), text: "😀", stickerURL: "")
+            let mark = Markup(
+                kind: .emoji,
+                rect: placedStickerRect(at: point),
+                text: emoji.isEmpty ? "sticker" : emoji,
+                stickerURL: stickerURL
+            )
             marks.append(mark)
             selectedID = mark.id
+            if let url = URL(string: stickerURL), !stickerURL.isEmpty {
+                refreshStickerImages(including: url)
+            }
         case .spotlight:
             let mark = Markup(
                 kind: .spotlight,
@@ -705,10 +698,14 @@ struct ScreenshotAnnotationView: View {
         case .emoji:
             // Finger must land on the image — letterboxing doesn't accept stickers.
             guard distance < 0.04, frame.contains(contentEnd) else { break }
+            ensureStickerSelection()
             pushUndo()
             let mark = Markup(kind: .emoji, rect: placedStickerRect(at: end), text: emoji, stickerURL: stickerURL)
             marks.append(mark)
             selectedID = mark.id
+            if let url = URL(string: stickerURL), !stickerURL.isEmpty {
+                refreshStickerImages(including: url)
+            }
         case .select:
             if distance < 0.02 {
                 let hit = marks.reversed().first { $0.contains(end) }
