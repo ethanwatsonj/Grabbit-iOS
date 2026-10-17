@@ -87,7 +87,7 @@ final class ExperimentSettings: ObservableObject {
     }
 }
 
-/// Project and name suggestion for per-field tidy, started when an annotation screen opens.
+/// Project and name suggestion preloaded when an annotation screen opens (per-field and automatic).
 @MainActor
 final class PerFieldSuggestionStore: ObservableObject {
     static let shared = PerFieldSuggestionStore()
@@ -108,8 +108,11 @@ final class PerFieldSuggestionStore: ObservableObject {
         preparingID == entryID
     }
 
+    /// Modes that warm suggestions as soon as annotation opens, before Edit details.
+    private static var preloadsOnAnnotationOpen: Set<TidyMode> { [.perField, .autoDrawer] }
+
     func prepare(entryID: UUID, library: LibraryStore) {
-        guard ExperimentSettings.shared.tidyMode == .perField else { return }
+        guard Self.preloadsOnAnnotationOpen.contains(ExperimentSettings.shared.tidyMode) else { return }
         if preparingID == entryID { return }
         if outcome?.entryID == entryID { return }
         task?.cancel()

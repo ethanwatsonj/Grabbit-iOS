@@ -191,6 +191,7 @@ struct CaptureIdentityDrawer: View {
         .onDisappear { organizeTask?.cancel() }
         .onChange(of: fieldSuggestions.outcome) { _, outcome in
             applyFieldOutcome(outcome)
+            applyAutoDrawerOutcome(outcome)
         }
     }
 
@@ -317,7 +318,7 @@ struct CaptureIdentityDrawer: View {
         presentedMode = mode
         switch mode {
         case .autoDrawer:
-            beginOrganize()
+            beginAutoDrawerSuggest()
         case .perField:
             nameFocused = true
             beginFieldSuggest()
@@ -348,12 +349,50 @@ struct CaptureIdentityDrawer: View {
         applyFieldOutcome(fieldSuggestions.outcome)
     }
 
+    /// Uses the suggestion warmed when annotation opened; shows loading only if still in flight.
+    private func beginAutoDrawerSuggest() {
+        nameFocused = false
+        suggestionNameFocused = false
+        fieldSuggestions.prepare(entryID: entryID, library: library)
+        if applyAutoDrawerOutcome(fieldSuggestions.outcome) { return }
+        if fieldSuggestions.isPreparing(entryID) {
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                organizePhase = .loading
+            }
+            return
+        }
+        beginOrganize()
+    }
+
     private func applyFieldOutcome(_ outcome: PerFieldSuggestionStore.Outcome?) {
         guard mode == .perField, let outcome, outcome.entryID == entryID else { return }
         suggestedName = outcome.name
         suggestedProject = outcome.project
         suggestedConfidence = outcome.confidence
         suggestedFingerprint = outcome.fingerprint
+    }
+
+    /// Applies a preloaded automatic suggestion. Returns true when this entry's result was consumed.
+    @discardableResult
+    private func applyAutoDrawerOutcome(_ outcome: PerFieldSuggestionStore.Outcome?) -> Bool {
+        guard mode == .autoDrawer, let outcome, outcome.entryID == entryID else { return false }
+        // Only first open / in-flight wait — don't revive a dismissed suggestion.
+        guard organizePhase == .idle || organizePhase == .loading else { return false }
+        let cleanedName = outcome.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanedProject = outcome.project.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasSuggestion = !cleanedName.isEmpty || !cleanedProject.isEmpty
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+            if hasSuggestion {
+                suggestedName = cleanedName.isEmpty ? name : cleanedName
+                suggestedProject = cleanedProject
+                suggestedConfidence = outcome.confidence
+                suggestedFingerprint = outcome.fingerprint
+                organizePhase = .suggestion
+            } else {
+                organizePhase = .none
+            }
+        }
+        return true
     }
 
     private func beginOrganize() {
