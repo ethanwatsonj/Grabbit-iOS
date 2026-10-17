@@ -269,7 +269,7 @@ struct LibraryView: View {
     }
 
     private var projectCards: some View {
-        LazyVStack(spacing: DesignTokens.Spacing.lg) {
+        LazyVStack(spacing: DesignTokens.Spacing.xl) {
             ForEach(projectBuckets) { bucket in
                 LibraryProjectCard(bucket: bucket) {
                     openProject(bucket)
