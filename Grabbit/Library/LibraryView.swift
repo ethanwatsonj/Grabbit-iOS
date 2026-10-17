@@ -199,7 +199,7 @@ struct LibraryView: View {
     /// Scroll position, pinch, and visibility tracking shared by both header styles.
     private func libraryScrollBehavior(_ scroll: some View) -> some View {
         scroll
-            // Horizontal only. A top contentMargin adds on top of the safe-area inset (glass header
+            // Horizontal only. A top contentMargin adds on top of the safe-area bar (glass header
             // or a post-zoom safe-area change), which grows into a large gap under the chips.
             .contentMargins(.horizontal, LibraryGridMetrics.margin, for: .scrollContent)
             .scrollPosition($scrollPosition)
