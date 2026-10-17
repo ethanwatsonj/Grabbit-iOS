@@ -81,6 +81,8 @@ struct OrganizeSheet: View {
         let phase = draft.wrappedValue.phase
         let showsSuggestion = phase == .suggestion || phase == .rejecting
         return VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
+            organizeThumbnail(for: draft.wrappedValue)
+
             HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
                 CursorStyleShimmerText(
                     text: draft.wrappedValue.pathLabel,
@@ -112,6 +114,26 @@ struct OrganizeSheet: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(.spring(response: 0.38, dampingFraction: 0.86), value: showsSuggestion)
+    }
+
+    private func organizeThumbnail(for draft: OrganizeDraft) -> some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.sm, style: .continuous)
+        let image = draft.thumbnailURL.flatMap { UIImage(contentsOfFile: $0.path) }
+        return ZStack {
+            shape.fill(DesignTokens.Color.separator)
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .interpolation(.medium)
+                    .scaledToFill()
+            } else {
+                Image(systemName: draft.isRecording ? "video" : "photo")
+                    .foregroundStyle(DesignTokens.Color.textSecondary)
+            }
+        }
+        .frame(width: 72, height: 72)
+        .clipShape(shape)
+        .accessibilityHidden(true)
     }
 
     private func suggestionRow(draft: Binding<OrganizeDraft>) -> some View {
@@ -159,7 +181,9 @@ struct OrganizeSheet: View {
             return OrganizeDraft(
                 id: id,
                 originalName: entry?.displayName ?? "Capture",
-                originalProject: entry?.projectTag?.name ?? "None"
+                originalProject: entry?.projectTag?.name ?? "None",
+                isRecording: entry?.isRecording ?? false,
+                thumbnailURL: entry?.thumbnailURL
             )
         }
         let jobs: [OrganizeJob] = entryIDs.compactMap { id in
@@ -290,6 +314,8 @@ private struct OrganizeDraft: Identifiable {
     let id: UUID
     var originalName: String
     var originalProject: String
+    var isRecording: Bool
+    var thumbnailURL: URL?
     var name = ""
     var project = ""
     var confidence = 0.0
