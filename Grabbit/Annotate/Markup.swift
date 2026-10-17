@@ -60,7 +60,7 @@ struct Markup: Identifiable, Equatable {
     /// Radians, clockwise, around the rect's center in image space.
     var rotation: CGFloat = 0
     var color: UInt32 = 0xFFFFFF
-    var fontStyle: String = TextFontStyle.classic.rawValue
+    var fontStyle: String = TextFontStyle.sans.rawValue
     var textAlignment: String = TextAlignmentStyle.center.rawValue
     var textBackground: String = TextBackgroundStyle.none.rawValue
     /// Darkness of the area outside the spotlight. Shared across every spotlight on the image.
@@ -237,53 +237,55 @@ enum MarkupRenderer {
 }
 
 enum TextFontStyle: String, CaseIterable, Identifiable {
-    case classic, modern, script, typewriter, strong
+    case sans, serif, mono, strong
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .classic: "Classic"
-        case .modern: "Modern"
-        case .script: "Script"
-        case .typewriter: "Typewriter"
-        case .strong: "Strong"
+        case .sans: "Geist"
+        case .serif: "Lora"
+        case .mono: "Mono"
+        case .strong: "Impact"
         }
     }
 
     func uiFont(size: CGFloat) -> UIFont {
         switch self {
-        case .classic:
-            return .systemFont(ofSize: size, weight: .bold)
-        case .modern:
-            let base = UIFont.systemFont(ofSize: size, weight: .semibold)
-            if let descriptor = base.fontDescriptor.withDesign(.rounded) {
+        case .sans:
+            return UIFont(name: "Geist-Bold", size: size)
+                ?? .systemFont(ofSize: size, weight: .bold)
+        case .serif:
+            if let lora = UIFont(name: "Lora-Bold", size: size) { return lora }
+            let base = UIFont.systemFont(ofSize: size, weight: .bold)
+            if let descriptor = base.fontDescriptor.withDesign(.serif) {
                 return UIFont(descriptor: descriptor, size: size)
             }
             return base
-        case .script:
-            return UIFont(name: "SnellRoundhand-Bold", size: size * 1.12)
-                ?? .italicSystemFont(ofSize: size)
-        case .typewriter:
-            return UIFont(name: "AmericanTypewriter-Bold", size: size)
+        case .mono:
+            return UIFont(name: "GeistMono-Bold", size: size)
                 ?? .monospacedSystemFont(ofSize: size, weight: .bold)
         case .strong:
-            return .systemFont(ofSize: size, weight: .black, width: .condensed)
+            // Impact isn't shipped on iOS; use it when present, else condensed black.
+            return UIFont(name: "Impact", size: size)
+                ?? .systemFont(ofSize: size, weight: .black, width: .condensed)
         }
     }
 
     func swiftUIFont(size: CGFloat) -> Font {
         switch self {
-        case .classic:
-            .system(size: size, weight: .bold)
-        case .modern:
-            .system(size: size, weight: .semibold, design: .rounded)
-        case .script:
-            .custom("SnellRoundhand-Bold", size: size * 1.12)
-        case .typewriter:
-            .custom("AmericanTypewriter-Bold", size: size)
+        case .sans:
+            .custom("Geist-Bold", size: size)
+        case .serif:
+            .custom("Lora-Bold", size: size)
+        case .mono:
+            .custom("GeistMono-Bold", size: size)
         case .strong:
-            .system(size: size, weight: .black)
+            if UIFont(name: "Impact", size: size) != nil {
+                .custom("Impact", size: size)
+            } else {
+                .system(size: size, weight: .black)
+            }
         }
     }
 }
@@ -347,7 +349,16 @@ enum TextBackgroundStyle: String, CaseIterable {
 }
 
 extension Markup {
-    var resolvedFont: TextFontStyle { TextFontStyle(rawValue: fontStyle) ?? .classic }
+    var resolvedFont: TextFontStyle {
+        if let style = TextFontStyle(rawValue: fontStyle) { return style }
+        // Older annotation marks used Classic / Modern / Script / Typewriter.
+        switch fontStyle {
+        case "classic", "modern": return .sans
+        case "script": return .serif
+        case "typewriter": return .mono
+        default: return .sans
+        }
+    }
     var resolvedAlignment: TextAlignmentStyle { TextAlignmentStyle(rawValue: textAlignment) ?? .center }
     var resolvedBackground: TextBackgroundStyle { TextBackgroundStyle(rawValue: textBackground) ?? .none }
 }

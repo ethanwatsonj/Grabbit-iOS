@@ -120,7 +120,7 @@ struct TextComposer<Backdrop: View>: View {
                                 fontStyle = style
                             } label: {
                                 Text(style.title)
-                                    .font(style.swiftUIFont(size: style == .script ? 16 : 15))
+                                    .font(style.swiftUIFont(size: style == .strong ? 16 : 15))
                                     .foregroundStyle(fontStyle == style ? DesignTokens.Color.surface : DesignTokens.Color.textPrimary)
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 8)
