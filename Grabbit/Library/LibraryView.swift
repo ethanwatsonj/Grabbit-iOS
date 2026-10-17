@@ -146,6 +146,8 @@ struct LibraryView: View {
                 projectChips
             }
         }
+        // Full-width so Projects (no chips) still gets the same frost band as Grid/List.
+        .frame(maxWidth: .infinity)
         .background {
             Rectangle()
                 .fill(.thinMaterial)
@@ -493,8 +495,10 @@ struct LibraryView: View {
     private var libraryChrome: some View {
         Group {
             if experiments.libraryHeaderStyle == .glass {
+                // safeAreaBar matches system glass bars (scroll edge effect) for Grid, List,
+                // Projects root, and nested project — not only the taller chips header.
                 glassCaptureBase
-                    .safeAreaInset(edge: .top, spacing: 0) {
+                    .safeAreaBar(edge: .top, spacing: 0) {
                         glassHeader
                     }
             } else {

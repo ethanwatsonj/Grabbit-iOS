@@ -205,7 +205,7 @@ extension View {
     /// Clipping first keeps the lazy grid's cached off-screen cells, which can hold stale slots, out of view while zooming in.
     /// Clip to layout bounds (not `ignoresSafeArea` masks): those can make ScrollView pick up an extra
     /// top content inset after a column change, leaving a header-sized gap under the chips.
-    /// Glass already draws under the frosted header via `safeAreaInset`, so bounds include that region.
+    /// Glass already draws under the frosted header via `safeAreaBar`, so bounds include that region.
     /// `animation` is scoped to the transform: the grid's own late layout fixes must not slide with the spring.
     func libraryZoom(_ zoom: LibraryZoomTransform?, pivot: CGPoint, animation: Animation?) -> some View {
         clipped()
