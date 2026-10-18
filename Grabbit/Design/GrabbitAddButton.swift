@@ -8,10 +8,13 @@ import SwiftUI
 struct GrabbitAddButtonLabel: View {
     var glass = false
 
+    /// Fixed dark ink on the sky primary fill — never flips to white in dark mode.
+    private static let iconColor = Color(hex: DesignTokens.Palette.neutral[9])
+
     var body: some View {
         let symbol = Image(systemName: "plus")
             .font(.system(size: 24, weight: .semibold))
-            .foregroundStyle(glass ? DesignTokens.Color.textPrimary : DesignTokens.Color.textOnPrimary)
+            .foregroundStyle(Self.iconColor)
             .frame(width: 64, height: 64)
         if glass {
             symbol.glassEffect(.regular.tint(DesignTokens.Color.primary).interactive(), in: Circle())
