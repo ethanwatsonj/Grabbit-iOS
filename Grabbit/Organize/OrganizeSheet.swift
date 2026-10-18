@@ -39,10 +39,10 @@ struct OrganizeSheet: View {
                 .padding(.vertical, DesignTokens.Spacing.md)
                 .padding(.bottom, pendingCount > 1 ? 72 : 0)
             }
-            .background(Color.white)
+            .background(DesignTokens.Color.background)
             .navigationTitle("Tidy")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Color.white, for: .navigationBar)
+            .toolbarBackground(DesignTokens.Color.background, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -61,7 +61,8 @@ struct OrganizeSheet: View {
             .animation(.easeInOut(duration: 0.22), value: pendingCount > 1)
             .task { await load() }
         }
-        .background(Color.white)
+        .background(DesignTokens.Color.background)
+        .presentationBackground(DesignTokens.Color.background)
     }
 
     private var bulkBar: some View {
@@ -74,7 +75,7 @@ struct OrganizeSheet: View {
         .padding(.horizontal, DesignTokens.Spacing.md)
         .padding(.vertical, DesignTokens.Spacing.sm)
         .frame(maxWidth: .infinity)
-        .background(Color.white)
+        .background(DesignTokens.Color.background)
     }
 
     private func organizeCard(draft: Binding<OrganizeDraft>) -> some View {

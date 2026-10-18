@@ -5,13 +5,37 @@
 
 import PhotosUI
 import SwiftUI
+import UIKit
 
+/// Library root. A project push exists only while Library layout is Projects.
 struct LibraryView: View {
+    @State private var projectPath: [String] = []
+
+    var body: some View {
+        NavigationStack(path: $projectPath) {
+            LibraryScreen(projectPath: $projectPath)
+                .navigationDestination(for: String.self) { projectID in
+                    LibraryScreen(fixedProjectID: projectID, projectPath: $projectPath)
+                        .navigationBarBackButtonHidden(true)
+                        .background {
+                            ProjectPopGestureEnabler()
+                                .allowsHitTesting(false)
+                        }
+                }
+        }
+    }
+}
+
+private struct LibraryScreen: View {
+    /// Set on a pushed project. `nil` is the library root. Empty string is "No project".
+    var fixedProjectID: String? = nil
+    @Binding var projectPath: [String]
+    @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var experiments: ExperimentSettings
     @State private var projectFilter: String?
-    /// Projects layout nest. `nil` at the root; empty string is "No project".
-    @State private var openedProjectID: String?
+
+    private var openedProjectID: String? { fixedProjectID }
     @State private var showSettings = false
     @State private var organizeSession: OrganizeSession?
     @State private var isSelecting = false
@@ -28,24 +52,26 @@ struct LibraryView: View {
     @State private var scrollPosition = ScrollPosition(idType: UUID.self)
     /// Written on every scroll frame, so it is a plain reference that never invalidates the view.
     @State private var tracker = LibraryScrollTracker()
-    /// Non-nil from the column change until the spring back to identity starts.
-    @State private var zoom: LibraryZoomTransform?
+    /// Non-nil from the column change until the flight finishes.
+    @State private var flight: LibraryCardFlight?
     @State private var zoomFocusID: UUID?
-    /// Focus card's new slot in the scroll view's frame. Kept after `zoom` clears so the spring has a fixed pivot.
-    @State private var zoomPivot: CGPoint = .zero
     @State private var zoomAnimating = false
-    /// True only while springing back, so the column change itself is never animated.
-    @State private var zoomSettling = false
+    /// Invalidates a step's timeout once a newer step, or the end of this one, has taken over.
+    @State private var zoomGeneration = UUID()
     /// Set after this pinch changes density. Another step needs a new pinch.
     @State private var pinchLocked = false
-    /// Rubber band when pinching past 1-up or 3-up.
-    @State private var edgeStretch: CGFloat = 1
+    /// Live scale while the fingers move, before a step commits. 1 at rest.
+    @State private var fingerScale: CGFloat = 1
+    /// Captions hide for the flight and fade back in after landing.
+    @State private var captionsRevealed = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showNewProject = false
     @State private var newProjectText = ""
     @State private var showMediaPicker = false
     @State private var mediaItems: [PhotosPickerItem] = []
     @State private var bottomSafeInset: CGFloat = 0
     @EnvironmentObject private var dailyQueue: DailyQueueStore
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showDailyQueue = false
 
     private var isProjectsLayout: Bool {
@@ -79,9 +105,7 @@ struct LibraryView: View {
     }
 
     var body: some View {
-        NavigationStack {
-            libraryWithSheets
-        }
+        libraryWithSheets
     }
 
     private var captureList: some View {
@@ -149,10 +173,14 @@ struct LibraryView: View {
         // Full-width so Projects (no chips) still gets the same frost band as Grid/List.
         .frame(maxWidth: .infinity)
         .background {
-            Rectangle()
-                .fill(.thinMaterial)
-                .overlay(DesignTokens.Color.background.opacity(0.62))
-                .ignoresSafeArea(edges: .top)
+            // Frost stays the light or dark header for the current mode. The material
+            // must not follow the photos scrolling underneath.
+            ZStack {
+                Rectangle().fill(.thinMaterial)
+                Rectangle().fill(DesignTokens.Color.background.opacity(0.88))
+            }
+            .environment(\.colorScheme, colorScheme)
+            .ignoresSafeArea(edges: .top)
         }
     }
 
@@ -207,33 +235,27 @@ struct LibraryView: View {
                 LibraryScrollTracker.Viewport(
                     width: geometry.containerSize.width,
                     height: geometry.containerSize.height,
-                    origin: CGPoint(x: geometry.contentInsets.leading, y: geometry.contentInsets.top)
+                    origin: CGPoint(x: geometry.contentInsets.leading, y: geometry.contentInsets.top),
+                    contentOffsetY: geometry.contentOffset.y,
+                    contentHeight: geometry.contentSize.height
                 )
             } action: { _, viewport in
                 tracker.viewport = viewport
-            }
-            .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.5) { ids in
-                tracker.visibleIDs = Set(ids)
-                warmNearbyThumbnails()
             }
             .transaction(value: isSelecting) { transaction in
                 transaction.animation = nil
                 transaction.disablesAnimations = true
             }
-            .libraryZoom(zoom, pivot: zoomPivot, animation: zoomSpring)
-            .scaleEffect(edgeStretch, anchor: .top)
+            .scrollDisabled(zoomAnimating && tracker.flightStarted)
             .simultaneousGesture(pinchToChangeDensity)
             // The scroll view is proposed the home-indicator inset as extra height, then this negative
-            // padding reports the original size so the header and overlays stay put. The clip inside
-            // `libraryZoom` is on the taller scroll, so a mid-list row runs off the screen edge.
+            // padding reports the original size so the header and overlays stay put.
             .padding(.bottom, -bottomSafeInset)
             .onChange(of: experiments.libraryLayout) { _, layout in
-                zoom = nil
-                zoomFocusID = nil
-                edgeStretch = 1
+                cancelFlight()
                 pinchLocked = layout != .grid
                 if layout != .projects {
-                    openedProjectID = nil
+                    projectPath.removeAll()
                 }
                 if isSelecting {
                     isSelecting = false
@@ -241,8 +263,7 @@ struct LibraryView: View {
                 }
             }
             .onChange(of: projectFilter) { _, _ in
-                zoom = nil
-                zoomFocusID = nil
+                cancelFlight()
                 var transaction = Transaction()
                 transaction.disablesAnimations = true
                 withTransaction(transaction) {
@@ -298,12 +319,8 @@ struct LibraryView: View {
     }
 
     private func openProject(_ bucket: LibraryProjectBucket) {
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            openedProjectID = bucket.id
-            scrollPosition.scrollTo(edge: .top)
-        }
+        guard isProjectsLayout, fixedProjectID == nil else { return }
+        projectPath.append(bucket.id)
         warmNearbyThumbnails()
     }
 
@@ -312,12 +329,7 @@ struct LibraryView: View {
             isSelecting = false
             selectedIDs.removeAll()
         }
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            openedProjectID = nil
-            scrollPosition.scrollTo(edge: .top)
-        }
+        dismiss()
     }
 
     private var captureRows: some View {
@@ -325,6 +337,9 @@ struct LibraryView: View {
             ForEach(visibleEntries) { entry in
                 captureListRow(entry)
                     .id(entry.id)
+                    .onScrollVisibilityChange(threshold: 0.5) { isVisible in
+                        observeVisibility(isVisible, id: entry.id)
+                    }
                     .onAppear { tracker.cardAppeared(entry.id) }
                     .onDisappear { tracker.cardDisappeared(entry.id) }
             }
@@ -448,11 +463,20 @@ struct LibraryView: View {
             ForEach(visibleEntries) { entry in
                 captureCard(entry)
                     .geometryGroup()
-                    .libraryZoomCompanion(zoom, isFocus: entry.id == zoomFocusID, animation: zoomSpring)
+                    .libraryCardFlight(
+                        outgoing: flight?.outgoing[entry.id],
+                        progress: flight?.progress ?? 1,
+                        lead: flight?.lead ?? fingerScale,
+                        entering: flight != nil && flight?.outgoing[entry.id] == nil
+                    )
+                    .zIndex(zoomAnimating && entry.id == zoomFocusID ? 1 : 0)
                     .onGeometryChange(for: CGRect.self) { proxy in
                         proxy.frame(in: .scrollView)
                     } action: { frame in
                         recordFrame(frame, for: entry.id)
+                    }
+                    .onScrollVisibilityChange(threshold: 0.5) { isVisible in
+                        observeVisibility(isVisible, id: entry.id)
                     }
                     .onAppear { tracker.cardAppeared(entry.id) }
                     .onDisappear { tracker.cardDisappeared(entry.id) }
@@ -466,19 +490,14 @@ struct LibraryView: View {
         // Top padding (not contentMargins) so spacing under the chips stays a single regular gap after zoom.
         .padding(.top, LibraryGridMetrics.spacing)
         .padding(.bottom, LibraryGridMetrics.spacing)
-        // Reserve space with padding (not safeAreaInset) so select / organize bar never resizes the scroll view.
+        // Reserve space with padding (not safeAreaInset) so the floating Tidy chip never resizes the scroll view.
         .padding(.bottom, libraryBottomContentInset)
     }
 
-    /// Height of the select bar. It sits above the home indicator and does not fill that inset.
-    private var organizeBarHeight: CGFloat {
-        44 + DesignTokens.Spacing.xs * 2
-    }
-
-    /// Extra scroll padding so the last row can clear the select bar or daily-queue chip.
-    /// The scroll view already draws through the home indicator. Only the daily-queue chip covers that inset.
+    /// Extra scroll padding so the last row can clear the floating Tidy chip or daily-queue chip.
+    /// The scroll view already draws through the home indicator, and both chips cover that inset.
     private var libraryBottomContentInset: CGFloat {
-        if isSelecting, !selectedIDs.isEmpty { return organizeBarHeight }
+        if isSelecting, !selectedIDs.isEmpty { return 72 + bottomSafeInset }
         if showsDailyQueueButton { return 72 + bottomSafeInset }
         return 0
     }
@@ -486,9 +505,11 @@ struct LibraryView: View {
     private var libraryChrome: some View {
         Group {
             if experiments.libraryHeaderStyle == .glass {
-                // safeAreaBar matches system glass bars (scroll edge effect) for Grid, List,
-                // Projects root, and nested project — not only the taller chips header.
+                // safeAreaBar keeps the header over scrolling content for Grid, List,
+                // Projects root, and nested project. The top edge effect is hidden so
+                // the bar does not flip dark when a dark capture passes behind it.
                 glassCaptureBase
+                    .scrollEdgeEffectHidden(true, for: .top)
                     .safeAreaBar(edge: .top, spacing: 0) {
                         glassHeader
                     }
@@ -538,7 +559,10 @@ struct LibraryView: View {
             }
             .overlay(alignment: .bottom) {
                 if isSelecting, !selectedIDs.isEmpty {
-                    organizeBar
+                    selectionActions
+                        .padding(.horizontal, DesignTokens.Spacing.lg)
+                        .padding(.bottom, DesignTokens.Spacing.lg)
+                        .offset(y: bottomSafeInset)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
@@ -658,6 +682,11 @@ struct LibraryView: View {
         return !dailyQueue.drafts.isEmpty || (dailyQueue.isAllSet && dailyQueue.hasMoreCandidates)
     }
 
+    /// Count chip stays close to the button: a light wash in light mode, a dark wash in dark mode.
+    private var dailyQueueCountFill: Color {
+        colorScheme == .dark ? Color.black.opacity(0.38) : Color.black.opacity(0.05)
+    }
+
     private var dailyQueueButton: some View {
         let glass = experiments.libraryHeaderStyle == .glass
         return Button {
@@ -679,7 +708,7 @@ struct LibraryView: View {
                 .foregroundStyle(DesignTokens.Color.textSecondary)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
-                .background(DesignTokens.Color.field, in: Capsule())
+                .background(dailyQueueCountFill, in: Capsule())
             }
             .font(DesignTokens.Typography.button)
             .foregroundStyle(DesignTokens.Color.textPrimary)
@@ -688,7 +717,10 @@ struct LibraryView: View {
             .frame(minHeight: 48)
             .background {
                 if glass {
-                    Capsule().fill(.ultraThinMaterial)
+                    ZStack {
+                        Capsule().fill(.ultraThinMaterial)
+                        Capsule().fill(DesignTokens.Color.surface.opacity(colorScheme == .dark ? 0.9 : 0.94))
+                    }
                 } else {
                     Capsule().fill(DesignTokens.Color.surface)
                 }
@@ -739,7 +771,11 @@ struct LibraryView: View {
     private func addNewProject() {
         if let name = library.createProject(named: newProjectText) {
             if isProjectsLayout {
-                openedProjectID = name
+                if fixedProjectID != nil, let index = projectPath.indices.last {
+                    projectPath[index] = name
+                } else {
+                    projectPath.append(name)
+                }
             } else {
                 projectFilter = name
             }
@@ -792,8 +828,8 @@ struct LibraryView: View {
             OrganizeLabels.sanitizedProjectName(renameProjectText) ?? renameProjectText
         )
         guard !next.isEmpty else { return }
-        if openedProjectID?.caseInsensitiveCompare(previous) == .orderedSame {
-            openedProjectID = next
+        if let index = projectPath.firstIndex(where: { $0.caseInsensitiveCompare(previous) == .orderedSame }) {
+            projectPath[index] = next
         }
         if projectFilter?.caseInsensitiveCompare(previous) == .orderedSame {
             projectFilter = next
@@ -820,9 +856,7 @@ struct LibraryView: View {
         if projectFilter?.caseInsensitiveCompare(name) == .orderedSame {
             projectFilter = nil
         }
-        if openedProjectID?.caseInsensitiveCompare(name) == .orderedSame {
-            openedProjectID = nil
-        }
+        projectPath.removeAll { $0.caseInsensitiveCompare(name) == .orderedSame }
     }
 
     private var addButton: some View {
@@ -903,155 +937,182 @@ struct LibraryView: View {
                 if let next = density.stepped(byMagnification: ratio) {
                     guard !zoomAnimating else { return }
                     pinchLocked = true
-                    edgeStretch = 1
-                    step(to: next)
-                } else if !zoomAnimating {
-                    edgeStretch = LibraryDensity.edgeStretch(density, ratio: ratio)
+                    let lead = reduceMotion ? 1 : LibraryDensity.fingerScale(density, ratio: ratio)
+                    step(to: next, lead: lead)
+                } else if !zoomAnimating, !reduceMotion {
+                    var transaction = Transaction()
+                    transaction.disablesAnimations = true
+                    withTransaction(transaction) {
+                        fingerScale = LibraryDensity.fingerScale(density, ratio: ratio)
+                    }
                 }
             }
             .onEnded { _ in
                 pinchLocked = false
-                if edgeStretch != 1 {
-                    withAnimation(LibraryMotion.edge) {
-                        edgeStretch = 1
-                    }
+                guard fingerScale != 1 else { return }
+                withAnimation(LibraryMotion.edge) {
+                    fingerScale = 1
                 }
             }
     }
 
-    /// The focus card's row lands at the top, then the grid springs from the focus card's old frame to its new slot.
-    private func step(to next: LibraryDensity) {
+    /// Relayouts without animation, keeps the focus card's center, then flies every visible card into its new slot.
+    private func step(to next: LibraryDensity, lead: CGFloat) {
         let entries = visibleEntries
         let focus = focusCard(in: entries)
-        let columns = next.columnCount
-        // No animation, but transitions that carry their own (captions) still fade.
         let commit = Transaction(animation: nil)
 
         guard let focus,
               let oldFrame = tracker.onScreenFrame(entries[focus].id),
               tracker.viewport.width > 0
         else {
-            withTransaction(commit) { density = next }
+            withTransaction(commit) {
+                density = next
+                fingerScale = 1
+                captionsRevealed = next.showsCaption
+            }
             return
         }
 
-        let rowStart = focus - focus % columns
-        // First row keeps the grid's top padding; mid-list rows pin flush to the visible top.
-        let topPadding = rowStart == 0 ? LibraryGridMetrics.spacing : 0
-        let newFrame = LibraryGridMetrics.slotFrame(
-            index: focus,
-            columns: columns,
-            viewport: tracker.viewport,
-            topPadding: topPadding
-        )
-        tracker.pendingFocusID = entries[focus].id
-        tracker.zoomAnchorID = entries[focus].id
-        tracker.predictedFocusFrame = newFrame
+        let id = entries[focus].id
+        let outgoing = tracker.frames
+        let generation = UUID()
+        tracker.zoomAnchorID = id
+        tracker.holdFocusID = id
+        tracker.holdCenterY = oldFrame.midY
+        tracker.holdWidth = oldFrame.width
+        tracker.holdContentHeight = tracker.viewport.contentHeight
+        tracker.holdCorrected = false
+        tracker.flightStarted = false
+        zoomGeneration = generation
+        zoomFocusID = id
         zoomAnimating = true
-        let start = LibraryZoomTransform(
-            from: tracker.viewport.frameRect(oldFrame),
-            to: tracker.viewport.frameRect(newFrame)
-        )
         withTransaction(commit) {
             density = next
-            zoomFocusID = entries[focus].id
-            zoom = start
-            zoomPivot = start.destination.origin
-            if rowStart == 0 {
-                // Edge scroll keeps the normal top gap; id+.top would scroll the padding away.
-                scrollPosition.scrollTo(edge: .top)
+            fingerScale = 1
+            captionsRevealed = reduceMotion && next.showsCaption
+            if reduceMotion {
+                flight = nil
             } else {
-                scrollPosition.scrollTo(id: entries[rowStart].id, anchor: .top)
+                flight = LibraryCardFlight(outgoing: outgoing, lead: lead, progress: 0, focusID: id)
             }
         }
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(LibraryMotion.settleFallback))
-            settleFromMeasuredSlot()
+            guard zoomGeneration == generation, !tracker.flightStarted else { return }
+            if reduceMotion {
+                endHold()
+            } else {
+                startFlight(generation: generation)
+            }
         }
     }
 
-    /// Springs the grid back to identity. The start transform must already be laid out, or the spring has nothing to animate from.
-    private func settleZoom() {
-        guard tracker.pendingFocusID != nil else { return }
-        tracker.pendingFocusID = nil
-        tracker.predictedFocusFrame = nil
-        zoomSettling = true
-        zoom = nil
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(LibraryMotion.zoomDuration))
-            zoomSettling = false
-            zoomAnimating = false
-            zoomFocusID = nil
-            repairTopSpacingIfNeeded()
-            warmNearbyThumbnails()
-        }
-    }
-
-    /// If a column change left the first cards pushed down, snap back to the real top.
-    private func repairTopSpacingIfNeeded() {
-        let entries = visibleEntries
-        guard let first = entries.first, let frame = tracker.frames[first.id] else { return }
-        // Only repair when the list start is on screen but sitting well below the normal top padding.
-        guard frame.minY > LibraryGridMetrics.spacing + 8 else { return }
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            scrollPosition.scrollTo(edge: .top)
-        }
-    }
-
-    private var zoomSpring: Animation? {
-        zoomSettling ? LibraryMotion.zoom : nil
-    }
-
-    /// Top-left card that is at least half on screen.
-    /// Back-to-back steps keep the previous focus while it is still in the top row, so snapping to row starts does not drift.
-    private func focusCard(in entries: [LibraryEntry]) -> Int? {
-        guard let top = entries.firstIndex(where: { tracker.onScreenFrame($0.id) != nil }) else { return nil }
-        let rowEnd = top - top % density.columnCount + density.columnCount
-        if let anchor = tracker.zoomAnchorID,
-           let index = entries.firstIndex(where: { $0.id == anchor }),
-           index >= top, index < rowEnd,
-           tracker.onScreenFrame(anchor) != nil {
-            return index
-        }
-        return top
-    }
-
-    /// The focus card reaching its predicted slot starts the spring.
-    /// Passes before the scroll lands report other positions, so those are ignored.
+    /// Nudges scroll, without animation, so the focus card's center stays put once its new frame exists.
     private func recordFrame(_ frame: CGRect, for id: UUID) {
         guard frame.minX.isFinite, frame.minY.isFinite, frame.width.isFinite, frame.width > 0 else { return }
         tracker.frames[id] = frame
-        guard id == tracker.pendingFocusID, let predicted = tracker.predictedFocusFrame else { return }
-        if LibraryGridMetrics.sameSlot(frame, predicted) {
-            settleZoom()
+        guard id == tracker.holdFocusID, !tracker.flightStarted else { return }
+        if !tracker.holdCorrected {
+            guard abs(frame.width - tracker.holdWidth) > 8 else { return }
+            tracker.holdCorrected = true
+            let delta = frame.midY - tracker.holdCenterY
+            let minOffset = -tracker.viewport.origin.y
+            let proposed = tracker.viewport.contentOffsetY + delta
+            if abs(delta) <= 0.5 {
+                commitHold()
+                return
+            }
+            var target = max(proposed, minOffset)
+            if abs(tracker.viewport.contentHeight - tracker.holdContentHeight) > 1 {
+                let maxOffset = max(minOffset, tracker.viewport.contentHeight - tracker.viewport.height)
+                target = min(target, maxOffset)
+            }
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                scrollPosition.scrollTo(y: target)
+            }
+            return
+        }
+        guard abs(frame.midY - tracker.holdCenterY) < 2 else { return }
+        commitHold()
+    }
+
+    private func commitHold() {
+        if reduceMotion {
+            endHold()
+        } else {
+            startFlight(generation: zoomGeneration)
         }
     }
 
-    /// Near the end of the list the scroll is clamped, so the focus card never reaches the predicted slot.
-    /// Retarget to where it did land, then spring one runloop later so the corrected start is laid out first.
-    private func settleFromMeasuredSlot() {
-        guard let id = tracker.pendingFocusID, let zoom else { return }
-        guard let predicted = tracker.predictedFocusFrame,
-              let landed = tracker.frames[id],
-              abs(landed.width - predicted.width) < 1,
-              !LibraryGridMetrics.sameSlot(landed, predicted)
-        else {
-            settleZoom()
-            return
-        }
-        let retargeted = zoom.retargeted(to: tracker.viewport.frameRect(landed))
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            self.zoom = retargeted
-            zoomPivot = retargeted.destination.origin
+    private func startFlight(generation: UUID) {
+        guard zoomGeneration == generation, !tracker.flightStarted, flight != nil else { return }
+        tracker.flightStarted = true
+        tracker.holdFocusID = nil
+        withAnimation(LibraryMotion.zoom) {
+            flight?.progress = 1
         }
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(1))
-            settleZoom()
+            try? await Task.sleep(for: .milliseconds(LibraryMotion.zoomDuration))
+            guard zoomGeneration == generation else { return }
+            endFlight()
         }
+    }
+
+    /// Drops the flight after the spring and fades captions back in when this density shows them.
+    private func endFlight() {
+        flight = nil
+        zoomAnimating = false
+        zoomFocusID = nil
+        tracker.holdFocusID = nil
+        if density.showsCaption {
+            withAnimation(LibraryMotion.caption) {
+                captionsRevealed = true
+            }
+        } else {
+            captionsRevealed = false
+        }
+        warmNearbyThumbnails()
+    }
+
+    /// Column change with no flight. Used for Reduce Motion and when the new frame never arrives.
+    private func endHold() {
+        tracker.flightStarted = true
+        tracker.holdFocusID = nil
+        flight = nil
+        zoomAnimating = false
+        zoomFocusID = nil
+        captionsRevealed = density.showsCaption
+        warmNearbyThumbnails()
+    }
+
+    private func cancelFlight() {
+        zoomGeneration = UUID()
+        tracker.flightStarted = true
+        tracker.holdFocusID = nil
+        flight = nil
+        zoomAnimating = false
+        zoomFocusID = nil
+        fingerScale = 1
+        captionsRevealed = density.showsCaption
+    }
+
+    /// Finger scale at rest. During a flight, cards that are already on screen keep the pinch lead; cards fading in stay at 1.
+    private func flightLead(for id: UUID) -> CGFloat {
+        guard let flight else { return fingerScale }
+        return flight.outgoing[id] == nil ? 1 : flight.lead
+    }
+
+    /// Top-most card that is on screen. A card already used as the anchor stays the focus while it remains visible.
+    private func focusCard(in entries: [LibraryEntry]) -> Int? {
+        if let anchor = tracker.zoomAnchorID,
+           let index = entries.firstIndex(where: { $0.id == anchor }),
+           tracker.onScreenFrame(anchor) != nil {
+            return index
+        }
+        return entries.firstIndex(where: { tracker.onScreenFrame($0.id) != nil })
     }
 
     private var navigationTitle: String {
@@ -1071,42 +1132,79 @@ struct LibraryView: View {
             .map(\.fileURL)
     }
 
-    private var organizeBarFill: AnyShapeStyle {
-        if experiments.libraryHeaderStyle == .glass {
-            AnyShapeStyle(.ultraThinMaterial)
-        } else {
-            AnyShapeStyle(DesignTokens.Color.background)
+    private var selectionActions: some View {
+        HStack(spacing: DesignTokens.Spacing.md) {
+            shareSelectionButton
+            Spacer(minLength: 0)
+            tidySelectionButton
         }
     }
 
-    private var organizeBar: some View {
-        ZStack {
-            Text("\(selectedIDs.count) selected")
-                .font(DesignTokens.Typography.font(size: 16, weight: .regular))
-                .foregroundStyle(DesignTokens.Color.textSecondary)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, alignment: .center)
-
-            HStack(spacing: DesignTokens.Spacing.md) {
-                ShareLink(items: selectedFileURLs) {
-                    Image(systemName: "square.and.arrow.up")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(DesignTokens.Color.textPrimary)
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Share")
-                Spacer(minLength: 0)
-                Button("Tidy") {
-                    let ids = visibleEntries.map(\.id).filter { selectedIDs.contains($0) }
-                    guard !ids.isEmpty else { return }
-                    organizeSession = OrganizeSession(entryIDs: ids)
-                }
-                .buttonStyle(GrabbitButtonStyle(prominent: true))
-            }
+    private var shareSelectionButton: some View {
+        let glass = experiments.libraryHeaderStyle == .glass
+        return ShareLink(items: selectedFileURLs) {
+            shareSelectionLabel(glass: glass)
         }
-        .padding(.horizontal, DesignTokens.Spacing.md)
-        .padding(.vertical, DesignTokens.Spacing.xs)
-        .background(organizeBarFill)
+        .buttonStyle(.plain)
+        .accessibilityLabel("Share")
+    }
+
+    @ViewBuilder
+    private func shareSelectionLabel(glass: Bool) -> some View {
+        let symbol = Image(systemName: "square.and.arrow.up")
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(DesignTokens.Color.textPrimary)
+            .frame(width: 48, height: 48)
+        if glass {
+            symbol.glassEffect(.regular.interactive(), in: Circle())
+        } else {
+            symbol
+                .background(DesignTokens.Color.surface, in: Circle())
+                .overlay {
+                    Circle().strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
+                }
+                .shadow(color: .black.opacity(0.08), radius: 6, y: 4)
+        }
+    }
+
+    private var tidySelectionButton: some View {
+        let glass = experiments.libraryHeaderStyle == .glass
+        let count = selectedIDs.count
+        return Button {
+            let ids = visibleEntries.map(\.id).filter { selectedIDs.contains($0) }
+            guard !ids.isEmpty else { return }
+            organizeSession = OrganizeSession(entryIDs: ids)
+        } label: {
+            tidySelectionLabel(glass: glass, count: count)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Tidy \(count) selected")
+    }
+
+    @ViewBuilder
+    private func tidySelectionLabel(glass: Bool, count: Int) -> some View {
+        let face = HStack(spacing: DesignTokens.Spacing.sm) {
+            Text("Tidy")
+            Text("\(count)")
+                .font(DesignTokens.Typography.font(size: 13, weight: .semibold))
+                .foregroundStyle(DesignTokens.Color.textSecondary)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(DesignTokens.Color.field, in: Capsule())
+        }
+        .font(DesignTokens.Typography.button)
+        .foregroundStyle(DesignTokens.Color.textOnPrimary)
+        .padding(.leading, DesignTokens.Spacing.lg)
+        .padding(.trailing, DesignTokens.Spacing.sm)
+        .frame(minHeight: 48)
+
+        if glass {
+            face.glassEffect(.regular.tint(DesignTokens.Color.primary).interactive(), in: Capsule())
+        } else {
+            face
+                .background(DesignTokens.Color.primary, in: Capsule())
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
+        }
     }
 
     private func toggleSelection(_ id: UUID) {
@@ -1168,7 +1266,7 @@ struct LibraryView: View {
                         .lineLimit(2)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .transition(.opacity.animation(LibraryMotion.caption))
+                        .opacity(captionsRevealed ? 1 : 0)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1181,6 +1279,7 @@ struct LibraryView: View {
             }
         }
         .buttonStyle(.plain)
+        .allowsHitTesting(!zoomAnimating)
     }
 
     private var selectionBadge: some View {
@@ -1189,6 +1288,15 @@ struct LibraryView: View {
             .symbolRenderingMode(.palette)
             .foregroundStyle(DesignTokens.Color.textOnPrimary, DesignTokens.Color.primary)
             .accessibilityLabel("Selected")
+    }
+
+    /// Per-card visibility avoids `onScrollTargetVisibilityChange`, which republishes in the same frame as `scrollPosition`.
+    private func observeVisibility(_ isVisible: Bool, id: UUID) {
+        guard tracker.noteVisibility(id, isVisible: isVisible) else { return }
+        Task { @MainActor in
+            tracker.consumeWarmRequest()
+            warmNearbyThumbnails()
+        }
     }
 
     /// Decodes the cards about to enter a denser grid so the zoom does not stall on disk.
@@ -1222,7 +1330,11 @@ struct LibraryView: View {
                 }
             }
             .clipped()
-            .clipShape(thumbnailShape)
+            .libraryFlightClip(
+                progress: flight?.progress ?? 1,
+                lead: flightLead(for: entry.id),
+                outgoingWidth: flight?.outgoing[entry.id]?.width ?? 0
+            )
             .contentShape(thumbnailShape)
     }
 
@@ -1348,14 +1460,44 @@ private struct PickedMediaFile: Transferable {
     }
 }
 
+/// The hidden navigation bar turns the system back swipe off. Turn it back on for a pushed project.
+private struct ProjectPopGestureEnabler: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard let pop = navigationController?.interactivePopGestureRecognizer else { return }
+            pop.isEnabled = true
+            pop.delegate = ProjectPopGesture.shared
+        }
+    }
+}
+
+private final class ProjectPopGesture: NSObject, UIGestureRecognizerDelegate {
+    static let shared = ProjectPopGesture()
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        var responder: UIResponder? = gestureRecognizer.view
+        while let current = responder {
+            if let navigation = current as? UINavigationController {
+                return navigation.viewControllers.count > 1
+            }
+            responder = current.next
+        }
+        return false
+    }
+}
+
 private enum LibraryMotion {
-    /// No bounce, so the focus card lands in its slot without overshooting a neighbor.
-    static let zoom = Animation.snappy(duration: 0.3)
+    /// No bounce, so each card lands in its slot without overshooting a neighbor.
+    static let zoom = Animation.snappy(duration: 0.22, extraBounce: 0)
     /// Spring length plus its settle tail, before the next step can start.
-    static let zoomDuration = 340
-    static let edge = Animation.snappy(duration: 0.25)
+    static let zoomDuration = 260
+    static let edge = Animation.snappy(duration: 0.25, extraBounce: 0)
     static let caption = Animation.easeOut(duration: 0.18)
-    /// Starts the spring if the focus card never reports a new frame.
+    /// Starts the flight if the focus card never settles on its corrected center.
     static let settleFallback = 60
 }
 
