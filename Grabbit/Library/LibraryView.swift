@@ -345,12 +345,12 @@ struct LibraryView: View {
                 }
             VStack(alignment: .leading, spacing: 2) {
                 Text(project ?? "No project")
-                    .font(DesignTokens.Typography.font(size: 15, weight: .semibold))
-                    .foregroundStyle(project == nil ? DesignTokens.Color.textSecondary : DesignTokens.Color.textPrimary)
+                    .font(DesignTokens.Typography.caption)
+                    .foregroundStyle(DesignTokens.Color.textSecondary)
                     .lineLimit(1)
                 Text(entry.displayName)
-                    .font(DesignTokens.Typography.font(size: 13, weight: .regular))
-                    .foregroundStyle(DesignTokens.Color.textSecondary)
+                    .font(DesignTokens.Typography.font(size: 15, weight: .semibold))
+                    .foregroundStyle(DesignTokens.Color.textPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
@@ -381,18 +381,6 @@ struct LibraryView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Tidy")
-
-                Button {
-                    annotateID = entry.id
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(DesignTokens.Color.textSecondary)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Annotate")
             }
         }
         .padding(.vertical, DesignTokens.Spacing.sm)
@@ -401,8 +389,11 @@ struct LibraryView: View {
         .onTapGesture {
             if isSelecting {
                 toggleSelection(entry.id)
+            } else {
+                annotateID = entry.id
             }
         }
+        .accessibilityAddTraits(.isButton)
         .contextMenu {
             if !isSelecting {
                 Button("Tidy") { organizeSession = OrganizeSession(entryIDs: [entry.id]) }
