@@ -146,6 +146,8 @@ struct LibraryView: View {
                 projectChips
             }
         }
+        // Full-width so Projects (no chips) still gets the same frost band as Grid/List.
+        .frame(maxWidth: .infinity)
         .background {
             Rectangle()
                 .fill(.thinMaterial)
@@ -197,7 +199,7 @@ struct LibraryView: View {
     /// Scroll position, pinch, and visibility tracking shared by both header styles.
     private func libraryScrollBehavior(_ scroll: some View) -> some View {
         scroll
-            // Horizontal only. A top contentMargin adds on top of the safe-area inset (glass header
+            // Horizontal only. A top contentMargin adds on top of the safe-area bar (glass header
             // or a post-zoom safe-area change), which grows into a large gap under the chips.
             .contentMargins(.horizontal, LibraryGridMetrics.margin, for: .scrollContent)
             .scrollPosition($scrollPosition)
@@ -269,7 +271,7 @@ struct LibraryView: View {
     }
 
     private var projectCards: some View {
-        LazyVStack(spacing: DesignTokens.Spacing.lg) {
+        LazyVStack(spacing: DesignTokens.Spacing.xl) {
             ForEach(projectBuckets) { bucket in
                 LibraryProjectCard(bucket: bucket) {
                     openProject(bucket)
@@ -493,8 +495,10 @@ struct LibraryView: View {
     private var libraryChrome: some View {
         Group {
             if experiments.libraryHeaderStyle == .glass {
+                // safeAreaBar matches system glass bars (scroll edge effect) for Grid, List,
+                // Projects root, and nested project — not only the taller chips header.
                 glassCaptureBase
-                    .safeAreaInset(edge: .top, spacing: 0) {
+                    .safeAreaBar(edge: .top, spacing: 0) {
                         glassHeader
                     }
             } else {
