@@ -459,7 +459,7 @@ private struct LibraryScreen: View {
     }
 
     private var captureGrid: some View {
-        LazyVGrid(columns: gridColumns, spacing: LibraryGridMetrics.spacing) {
+        LazyVGrid(columns: gridColumns, spacing: density.rowSpacing) {
             ForEach(visibleEntries) { entry in
                 captureCard(entry)
                     .geometryGroup()
@@ -860,7 +860,8 @@ private struct LibraryScreen: View {
     }
 
     private var addButton: some View {
-        Menu {
+        let glass = experiments.libraryHeaderStyle == .glass
+        return Menu {
             Button("Add project", systemImage: "folder.badge.plus") {
                 newProjectText = ""
                 showNewProject = true
@@ -869,9 +870,10 @@ private struct LibraryScreen: View {
                 showMediaPicker = true
             }
         } label: {
-            GrabbitAddButtonLabel(glass: experiments.libraryHeaderStyle == .glass)
+            Image(systemName: "plus")
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GrabbitAddButtonStyle(glass: glass))
+        .buttonBorderShape(.circle)
         .accessibilityLabel("Add")
     }
 

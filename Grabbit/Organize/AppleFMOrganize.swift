@@ -23,8 +23,9 @@ struct LLMRenameAndProjectResult {
 
     @Guide(description: """
         Copy one existing project folder name only when the capture clearly belongs \
-        there: the same product or workspace, or People only for a real person, face, \
-        or call. Otherwise return an empty string. Never invent a new folder. Never \
+        there: the same product or workspace, People only for a real person, face, \
+        or call, or Mobile UI for a phone screen when that folder exists and no closer \
+        product folder matches. Otherwise return an empty string. Never invent a new folder. Never \
         output the word project.
         """)
     var suggestedProject: String
@@ -60,8 +61,9 @@ nonisolated enum AppleFMOrganize {
             Never include the word Screenshot (or Screen Recording) in suggestedName — \
             name the subject, not the capture medium.
             suggestedProject must be copied from the existing folder list only when the \
-            capture clearly belongs there (same product or workspace, or People only for a \
-            real person, face, or call). Otherwise leave suggestedProject empty. Never invent \
+            capture clearly belongs there (same product or workspace, People only for a \
+            real person, face, or call, or Mobile UI for a phone screen when that folder \
+            exists and no closer product folder matches). Otherwise leave suggestedProject empty. Never invent \
             a new folder.
             Leave suggestedName empty only when the capture is truly unusable.
             """

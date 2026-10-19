@@ -20,6 +20,7 @@ nonisolated enum CaptureClassifier {
     ) async -> (suggestion: RenameSuggestion, fingerprint: String)? {
         let preferCloud = AIConnection.prefersEnhancedCloudOrganize
         let ocr = await recognizeText(in: image, accurate: !preferCloud)
+        let phoneScreenshot = Self.isPhoneScreenshot(image)
         let fingerprint = CaptureDestinationMappingCache.fingerprint(from: ocr)
         if let cached = await CaptureDestinationMappingCache.shared.suggestion(for: fingerprint),
            !OrganizeNaming.cachedProjectConflictsWithOCR(
@@ -34,7 +35,8 @@ nonisolated enum CaptureClassifier {
                currentName: currentName,
                siblingNames: siblingNames,
                confidence: cached.confidence,
-               preferAIProposal: true
+               preferAIProposal: true,
+               isPhoneScreenshot: phoneScreenshot
            ) {
             return (snapped, fingerprint)
         }
@@ -50,7 +52,8 @@ nonisolated enum CaptureClassifier {
                 existingProjects: existingProjects,
                 currentName: currentName,
                 siblingNames: siblingNames,
-                preferAIProposal: true
+                preferAIProposal: true,
+                isPhoneScreenshot: phoneScreenshot
             ) {
                 return (finalized, fingerprint)
             }
@@ -66,9 +69,19 @@ nonisolated enum CaptureClassifier {
                 currentName: currentName,
                 siblingNames: siblingNames,
                 preferAIProposal: true,
-                allowUnmatchedProject: unmatchedHeadlineProject(llm, ocrText: ocr, existingProjects: existingProjects)
+                allowUnmatchedProject: unmatchedHeadlineProject(llm, ocrText: ocr, existingProjects: existingProjects),
+                isPhoneScreenshot: phoneScreenshot
             ) {
                 return (finalized, fingerprint)
+            }
+            if let fallback = mobileUIFallback(
+                ocrText: ocr,
+                existingProjects: existingProjects,
+                currentName: currentName,
+                siblingNames: siblingNames,
+                isPhoneScreenshot: phoneScreenshot
+            ) {
+                return (fallback, fingerprint)
             }
             return nil
         }
@@ -81,7 +94,8 @@ nonisolated enum CaptureClassifier {
             currentName: currentName,
             siblingNames: siblingNames,
             confidence: 0.7,
-            preferAIProposal: false
+            preferAIProposal: false,
+            isPhoneScreenshot: phoneScreenshot
         ) {
             return (rules, fingerprint)
         }
@@ -95,7 +109,8 @@ nonisolated enum CaptureClassifier {
         currentName: String,
         siblingNames: [String: [String]],
         preferAIProposal: Bool,
-        allowUnmatchedProject: Bool = false
+        allowUnmatchedProject: Bool = false,
+        isPhoneScreenshot: Bool = false
     ) -> RenameSuggestion? {
         guard suggestion.hasProject || suggestion.hasRename else { return nil }
         return OrganizeNaming.finalize(
@@ -107,8 +122,42 @@ nonisolated enum CaptureClassifier {
             siblingNames: siblingNames,
             confidence: suggestion.confidence,
             preferAIProposal: preferAIProposal,
-            allowUnmatchedProject: allowUnmatchedProject
+            allowUnmatchedProject: allowUnmatchedProject,
+            isPhoneScreenshot: isPhoneScreenshot
         )
+    }
+
+    /// Phone screens with no closer folder land in an existing Mobile UI project.
+    private static func mobileUIFallback(
+        ocrText: String,
+        existingProjects: [String],
+        currentName: String,
+        siblingNames: [String: [String]],
+        isPhoneScreenshot: Bool
+    ) -> RenameSuggestion? {
+        guard isPhoneScreenshot,
+              existingProjects.contains(where: { $0.caseInsensitiveCompare("Mobile UI") == .orderedSame })
+        else { return nil }
+        return OrganizeNaming.finalize(
+            proposedProject: nil,
+            proposedName: nil,
+            ocrText: ocrText,
+            existingProjects: existingProjects,
+            currentName: currentName,
+            siblingNames: siblingNames,
+            confidence: 0.7,
+            preferAIProposal: false,
+            isPhoneScreenshot: true
+        )
+    }
+
+    /// Full-bleed iPhone captures are about 19.5:9.
+    static func isPhoneScreenshot(_ image: CGImage) -> Bool {
+        let width = image.width
+        let height = image.height
+        guard width > 80, height > width else { return false }
+        let ratio = Double(height) / Double(width)
+        return (1.7...2.35).contains(ratio)
     }
 
     /// The headline names a product that is not a folder yet. Saving creates it.

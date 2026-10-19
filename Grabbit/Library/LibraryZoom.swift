@@ -23,6 +23,15 @@ enum LibraryDensity: Equatable {
 
     var showsCaption: Bool { self != .triple }
 
+    /// Vertical gap between rows. One per row is two steps above the base gap; two per row is one step above.
+    var rowSpacing: CGFloat {
+        switch self {
+        case .single: DesignTokens.Spacing.lg
+        case .pair: DesignTokens.Spacing.md
+        case .triple: LibraryGridMetrics.spacing
+        }
+    }
+
     /// Spread zooms toward fewer, larger cards. Pinch zooms toward the dense grid.
     func stepped(byMagnification scale: CGFloat) -> LibraryDensity? {
         if scale > 1.15 {

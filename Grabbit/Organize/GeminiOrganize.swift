@@ -154,6 +154,7 @@ nonisolated enum GeminiOrganize {
 
             suggestedProject:
             - Copy one name from the existing folder list only when the capture clearly belongs there: the same product or workspace, or People only for a real person, face, or call.
+            - When "Mobile UI" is an existing folder, use it for a phone screen (status bar, app, or mobile web page) if no closer product folder matches.
             - Otherwise return an empty string. Never invent a new folder. Never pick an unrelated folder just because it is listed.
             - Do not use People for product UIs, directories, marketplaces, dashboards, code, or logos.
             - Never use sidebar or nav chrome (Back, Home, Settings) or host IDE chrome (Agents, New Chat) as the project.
@@ -170,12 +171,16 @@ nonisolated enum GeminiOrganize {
             suggestedProject = "People"
             suggestedName = "Pam Ritzenthaler Video Call"
 
+            Example when "Mobile UI" is an existing folder and the still is a phone screen for a product with no folder of its own:
+            suggestedProject = "Mobile UI"
+            suggestedName = "Arc Download Page"
+
             Never echo schema words.
             """,
         ]
         if !existingProjects.isEmpty {
             lines.append(
-                "Existing project folders (copy one only if the capture belongs there; People only for a real person, face, or call; otherwise leave the project empty): " +
+                "Existing project folders (copy one only if the capture belongs there; People only for a real person, face, or call; Mobile UI for a phone screen when no closer folder matches; otherwise leave the project empty): " +
                 existingProjects.prefix(40).joined(separator: ", ")
             )
         } else {

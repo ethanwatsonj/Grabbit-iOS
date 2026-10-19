@@ -18,7 +18,8 @@ nonisolated enum OrganizeNaming {
         siblingNames: [String: [String]],
         confidence: Double,
         preferAIProposal: Bool,
-        allowUnmatchedProject: Bool = false
+        allowUnmatchedProject: Bool = false,
+        isPhoneScreenshot: Bool = false
     ) -> RenameSuggestion? {
         let resolvedProject = correctedPeopleProjectIfNeeded(
             proposedProject: proposedProject,
@@ -31,11 +32,17 @@ nonisolated enum OrganizeNaming {
             ? (resolvedProject.flatMap { sanitized($0) }.map { [$0] } ?? [])
             : projectCandidates(seed: resolvedProject, heading: contentSubject)
 
-        guard let project = reconcileProject(
+        let reconciled = reconcileProject(
             proposed: resolvedProject,
             candidates: candidates,
             existingProjects: existingProjects,
             allowUnmatchedProject: allowUnmatchedProject
+        )
+        guard let project = preferredProject(
+            reconciled: reconciled,
+            existingProjects: existingProjects,
+            ocrText: ocrText,
+            isPhoneScreenshot: isPhoneScreenshot
         ) else {
             return renameOnlySuggestion(
                 proposedName: proposedName,
@@ -309,6 +316,33 @@ nonisolated enum OrganizeNaming {
             return proposed
         }
         return nil
+    }
+
+    /// An existing Mobile UI folder wins for a phone screen when nothing closer already matches.
+    private static func preferredProject(
+        reconciled: String?,
+        existingProjects: [String],
+        ocrText: String,
+        isPhoneScreenshot: Bool
+    ) -> String? {
+        if let reconciled,
+           existingProjects.contains(where: { $0.caseInsensitiveCompare(reconciled) == .orderedSame }) {
+            return reconciled
+        }
+        if let mobile = existingProjects.first(where: { $0.caseInsensitiveCompare("Mobile UI") == .orderedSame }),
+           isPhoneScreenshot || ocrHasPhoneStatusBar(ocrText),
+           !ocrLooksLikePersonCapture(ocrText) {
+            return mobile
+        }
+        return reconciled
+    }
+
+    /// A clock in the top band is the status bar on a phone screenshot.
+    private static func ocrHasPhoneStatusBar(_ ocrText: String) -> Bool {
+        let bands = parseOCRBands(ocrText)
+        let top = bands.topChrome.isEmpty ? Array(bands.unbanded.prefix(4)) : bands.topChrome
+        let text = top.joined(separator: " ")
+        return text.range(of: #"\b(?:[01]?\d|2[0-3]):[0-5]\d\b"#, options: .regularExpression) != nil
     }
 
     /// Short headline lines from the top of the screen, in order, with chrome words removed.

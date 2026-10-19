@@ -158,21 +158,21 @@ final class DailyQueueStore: ObservableObject {
 
 private enum DailyQueueLayout: String, CaseIterable, Identifiable {
     case list
-    case grid
+    case single
 
     var id: String { rawValue }
 
     var accessibilityLabel: String {
         switch self {
         case .list: return "List"
-        case .grid: return "Two per row"
+        case .single: return "One per row"
         }
     }
 
     var systemImage: String {
         switch self {
         case .list: return "list.bullet"
-        case .grid: return "square.grid.2x2"
+        case .single: return "square"
         }
     }
 }
@@ -183,13 +183,6 @@ struct DailyQueueDrawer: View {
 
     @State private var contentHeight: CGFloat = 120
     @State private var layout: DailyQueueLayout = .list
-
-    private var gridColumns: [GridItem] {
-        [
-            GridItem(.flexible(minimum: 0), spacing: DesignTokens.Spacing.md, alignment: .top),
-            GridItem(.flexible(minimum: 0), spacing: DesignTokens.Spacing.md, alignment: .top),
-        ]
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.md) {
@@ -202,8 +195,8 @@ struct DailyQueueDrawer: View {
                         switch layout {
                         case .list:
                             listContent
-                        case .grid:
-                            gridContent
+                        case .single:
+                            singleContent
                         }
                     }
                     .padding(.bottom, DesignTokens.Spacing.sm)
@@ -251,12 +244,12 @@ struct DailyQueueDrawer: View {
         }
     }
 
-    private var gridContent: some View {
-        LazyVGrid(columns: gridColumns, spacing: DesignTokens.Spacing.lg) {
+    private var singleContent: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
             ForEach($queue.drafts) { $draft in
                 DailyQueueRow(
                     draft: $draft,
-                    layout: .grid,
+                    layout: .single,
                     onAccept: { accept(id: draft.id) },
                     onDeny: { deny(id: draft.id) }
                 )
@@ -355,16 +348,63 @@ private struct DailyQueueRow: View {
         )
     }
 
-    private var isGrid: Bool { layout == .grid }
-
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-            if isGrid {
-                gridHeader
-            } else {
+            switch layout {
+            case .list:
                 listHeader
+            case .single:
+                singleHeader
             }
+            suggestions
+            decisionButtons
+        }
+    }
 
+    private var listHeader: some View {
+        HStack(alignment: .center, spacing: DesignTokens.Spacing.md) {
+            thumbnail(width: 64, height: 64)
+            VStack(alignment: .leading, spacing: 2) {
+                fileNameLabel(lineLimit: 2, font: DesignTokens.Typography.body, alignment: .leading)
+                projectLabel(alignment: .leading)
+            }
+        }
+    }
+
+    /// One card per row. The thumbnail keeps the two-per-row cell size and sits centered in the drawer.
+    private var singleHeader: some View {
+        VStack(spacing: DesignTokens.Spacing.sm) {
+            GeometryReader { proxy in
+                let cellWidth = (proxy.size.width - DesignTokens.Spacing.md) / 2
+                thumbnail(width: cellWidth, height: 120)
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+            .frame(height: 120)
+            projectLabel(alignment: .center)
+            fileNameLabel(lineLimit: 2, font: DesignTokens.Typography.body, alignment: .center)
+        }
+    }
+
+    private func projectLabel(alignment: Alignment) -> some View {
+        Text("No project")
+            .font(DesignTokens.Typography.caption)
+            .foregroundStyle(DesignTokens.Color.textSecondary)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: alignment)
+    }
+
+    private func fileNameLabel(lineLimit: Int, font: Font, alignment: Alignment) -> some View {
+        Text(draft.existingName)
+            .font(font)
+            .foregroundStyle(DesignTokens.Color.textPrimary)
+            .lineLimit(lineLimit)
+            .truncationMode(.middle)
+            .multilineTextAlignment(alignment == .center ? .center : .leading)
+            .frame(maxWidth: .infinity, alignment: alignment)
+    }
+
+    private var suggestions: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
             if draft.phase == .loading {
                 suggestingField("Suggesting project")
                 suggestingField("Suggesting name")
@@ -377,52 +417,23 @@ private struct DailyQueueRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-
-            HStack(spacing: DesignTokens.Spacing.sm) {
-                Spacer(minLength: 0)
-                decisionButton(
-                    systemName: "checkmark",
-                    label: "Save suggestion for \(draft.existingName)",
-                    action: onAccept
-                )
-                .disabled(!canAccept)
-                decisionButton(
-                    systemName: "xmark",
-                    label: "Dismiss suggestion for \(draft.existingName)",
-                    action: onDeny
-                )
-            }
         }
     }
 
-    private var listHeader: some View {
-        HStack(alignment: .center, spacing: DesignTokens.Spacing.md) {
-            thumbnail(size: 64)
-            identityLabels(lineLimit: 2)
-        }
-    }
-
-    private var gridHeader: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Spacing.sm) {
-            thumbnail(size: nil)
-                .frame(maxWidth: .infinity)
-                .frame(height: 120)
-            identityLabels(lineLimit: 1)
-        }
-    }
-
-    private func identityLabels(lineLimit: Int) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(draft.existingName)
-                .font(isGrid ? DesignTokens.Typography.label : DesignTokens.Typography.body)
-                .foregroundStyle(DesignTokens.Color.textPrimary)
-                .lineLimit(lineLimit)
-                .truncationMode(.middle)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text("No project")
-                .font(DesignTokens.Typography.caption)
-                .foregroundStyle(DesignTokens.Color.textSecondary)
-                .lineLimit(1)
+    private var decisionButtons: some View {
+        HStack(spacing: DesignTokens.Spacing.sm) {
+            Spacer(minLength: 0)
+            decisionButton(
+                systemName: "checkmark",
+                label: "Save suggestion for \(draft.existingName)",
+                action: onAccept
+            )
+            .disabled(!canAccept)
+            decisionButton(
+                systemName: "xmark",
+                label: "Dismiss suggestion for \(draft.existingName)",
+                action: onDeny
+            )
         }
     }
 
@@ -442,7 +453,7 @@ private struct DailyQueueRow: View {
         .accessibilityLabel(label)
     }
 
-    private func thumbnail(size: CGFloat?) -> some View {
+    private func thumbnail(width: CGFloat, height: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.sm, style: .continuous)
         let image = draft.thumbnailURL.flatMap { UIImage(contentsOfFile: $0.path) }
         return ZStack {
@@ -457,8 +468,7 @@ private struct DailyQueueRow: View {
                     .foregroundStyle(DesignTokens.Color.textSecondary)
             }
         }
-        .frame(width: size, height: size)
-        .frame(maxWidth: size == nil ? .infinity : nil)
+        .frame(width: width, height: height)
         .clipShape(shape)
         .accessibilityHidden(true)
     }

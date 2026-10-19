@@ -101,6 +101,7 @@ struct TidyEngineView: View {
             flowCard(index: "2", title: "Folder match", lines: [
                 "Match score at least 0.75",
                 "Exact, contained, or shared tokens",
+                "Phone screens use Mobile UI",
                 "Never creates a new folder",
             ])
             connector
