@@ -97,7 +97,8 @@ struct LibraryProjectCard: View {
     }
 
     private func fanCard(_ entry: LibraryEntry) -> some View {
-        let image = entry.thumbnailURL.flatMap { ThumbnailCache.image(at: $0) }
+        let thumbURL = entry.thumbnailURL
+        let image = thumbURL.flatMap { ThumbnailCache.image(at: $0) }
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
         return ZStack {
             shape.fill(DesignTokens.Color.separator)
@@ -116,6 +117,7 @@ struct LibraryProjectCard: View {
         .overlay {
             shape.strokeBorder(DesignTokens.Color.background.opacity(0.9), lineWidth: 2)
         }
+        .id(thumbURL.map { ThumbnailCache.generation(at: $0) } ?? 0)
     }
 
     private func fanAngle(index: Int, count: Int) -> Double {

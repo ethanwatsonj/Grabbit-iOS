@@ -199,14 +199,6 @@ struct SettingsView: View {
                 }
             }
             sectionFooter("Suggestions are still reviewed before anything is saved.")
-
-            sectionHeader("Annotation toolbar")
-            ForEach(ImageToolbarMode.allCases) { mode in
-                optionRow(label: mode.settingsLabel, selected: experiments.imageToolbarMode == mode) {
-                    experiments.imageToolbarMode = mode
-                }
-            }
-            sectionFooter("Drag mode places text, stickers, and spotlights onto the image. Tap a placed mark again to edit it.")
         }
     }
 

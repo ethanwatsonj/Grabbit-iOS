@@ -6,6 +6,14 @@
 import AVFoundation
 import SwiftUI
 import AVKit
+import UIKit
+
+private struct VideoSelectPressState {
+    var hitID: UUID?
+    var canDelete: Bool
+    var moved = false
+    var toasted = false
+}
 
 struct VideoAnnotationView: View {
     @EnvironmentObject private var library: LibraryStore
@@ -36,6 +44,9 @@ struct VideoAnnotationView: View {
     @State private var undoStack: [AnnotationSnapshot] = []
     @State private var redoStack: [AnnotationSnapshot] = []
     @State private var showIdentityDrawer = false
+    @State private var deleteToastMarkID: UUID?
+    @State private var selectPress: VideoSelectPressState?
+    @State private var deleteHoldTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -65,42 +76,54 @@ struct VideoAnnotationView: View {
                                     .allowsHitTesting(false)
                             }
                             GeometryReader { proxy in
-                                Canvas { context, _ in
-                                    let frame = CGRect(origin: .zero, size: proxy.size)
-                                    for mark in visibleMarks where mark.kind == .text {
-                                        let rect = denormalize(mark.rect, in: frame)
-                                        if let rendered = TextMarkupDrawing.image(
-                                            for: mark,
-                                            displaySize: rect.size,
-                                            canvasHeight: frame.height,
-                                            maxTextWidth: frame.width * 0.86
-                                        ) {
-                                            let drawRect = TextMarkupDrawing.centeredDrawRect(markRect: rect, renderedSize: rendered.size)
-                                            context.draw(Image(uiImage: rendered), in: drawRect)
+                                let frame = CGRect(origin: .zero, size: proxy.size)
+                                ZStack {
+                                    Canvas { context, _ in
+                                        for mark in visibleMarks where mark.kind == .text {
+                                            let rect = denormalize(mark.rect, in: frame)
+                                            if let rendered = TextMarkupDrawing.image(
+                                                for: mark,
+                                                displaySize: rect.size,
+                                                canvasHeight: frame.height,
+                                                maxTextWidth: frame.width * 0.86
+                                            ) {
+                                                let drawRect = TextMarkupDrawing.centeredDrawRect(markRect: rect, renderedSize: rendered.size)
+                                                context.draw(Image(uiImage: rendered), in: drawRect)
+                                            }
+                                        }
+                                        for mark in visibleMarks where mark.kind == .zoom {
+                                            let rect = denormalize(mark.rect, in: frame)
+                                            context.stroke(Path(rect), with: .color(.white), lineWidth: mark.id == selectedID ? 2.5 : 1.5)
+                                        }
+                                        if let liveRect {
+                                            context.stroke(Path(denormalize(liveRect, in: frame)), with: .color(.white), lineWidth: 1.5)
                                         }
                                     }
-                                    for mark in visibleMarks where mark.kind == .zoom {
-                                        let rect = denormalize(mark.rect, in: frame)
-                                        context.stroke(Path(rect), with: .color(.white), lineWidth: mark.id == selectedID ? 2.5 : 1.5)
-                                    }
-                                    if let liveRect {
-                                        context.stroke(Path(denormalize(liveRect, in: frame)), with: .color(.white), lineWidth: 1.5)
+                                    .contentShape(Rectangle())
+                                    .gesture(drag(in: proxy.size))
+                                    .allowsHitTesting(deleteToastMarkID == nil)
+
+                                    if let toastMark = deleteToastMark {
+                                        Color.clear
+                                            .contentShape(Rectangle())
+                                            .onTapGesture { dismissDeleteToast() }
+                                        AnnotationDeleteToast(action: deleteSelectedMark)
+                                            .position(deleteToastPosition(for: toastMark, in: frame))
+                                            .transition(.scale(scale: 0.85).combined(with: .opacity))
                                     }
                                 }
-                                .contentShape(Rectangle())
-                                .gesture(drag(in: proxy.size))
+                                .animation(.spring(response: 0.28, dampingFraction: 0.82), value: deleteToastMarkID)
                             }
                         }
                         .background(Color.black)
 
                         VStack(spacing: 8) {
                             timeline
+                                .padding(.horizontal, DesignTokens.Spacing.lg)
                             if !showIdentityDrawer {
                                 annotationTools
                             }
                         }
-                        .padding(.horizontal, DesignTokens.Spacing.lg)
-                        .padding(.bottom, DesignTokens.Spacing.lg)
                         .modifier(IdentityDrawerClearance())
                     }
                 }
@@ -136,12 +159,6 @@ struct VideoAnnotationView: View {
                             .fontWeight(.semibold)
                     } else {
                         HStack(spacing: 8) {
-                            // Keep trash pinned on the left so undo/redo don't shift when selection changes.
-                            Button(role: .destructive, action: deleteSelectedMark) {
-                                Image(systemName: "trash")
-                            }
-                            .accessibilityLabel("Delete")
-                            .disabled(!canDeleteSelected)
                             Button(action: undo) {
                                 Image(systemName: "arrow.uturn.backward")
                             }
@@ -177,7 +194,10 @@ struct VideoAnnotationView: View {
             }
             .captureIdentityDrawer(isPresented: $showIdentityDrawer, entryID: entryID)
             .onChange(of: composingText) { _, composing in
-                if composing { showIdentityDrawer = false }
+                if composing {
+                    showIdentityDrawer = false
+                    dismissDeleteToast()
+                }
             }
             .onAppear(perform: load)
             .onDisappear(perform: teardown)
@@ -243,15 +263,19 @@ struct VideoAnnotationView: View {
     private var annotationTools: some View {
         GrabbitToolRail(
             items: AnnotationTool.videoTools.map { GrabbitToolItem($0) },
-            selectedID: tool.rawValue,
+            selectedID: tool == .zoom ? AnnotationTool.zoom.rawValue : nil,
             onSelect: { id in
                 guard let item = AnnotationTool(rawValue: id) else { return }
-                if item == .text {
+                switch item {
+                case .text:
                     beginNewText()
-                } else {
-                    tool = item
+                case .zoom:
+                    tool = tool == .zoom ? .select : .zoom
+                default:
+                    break
                 }
-            }
+            },
+            chrome: .bottomBar
         )
     }
 
@@ -281,16 +305,34 @@ struct VideoAnnotationView: View {
         marks.first { $0.id == selectedID }
     }
 
-    private var canDeleteSelected: Bool {
-        guard let kind = selectedMark?.kind else { return false }
-        return kind == .text || kind == .zoom
+    private var deleteToastMark: Markup? {
+        guard let deleteToastMarkID else { return nil }
+        return marks.first { $0.id == deleteToastMarkID }
+    }
+
+    private static func isDeletableKind(_ kind: AnnotationTool) -> Bool {
+        kind == .text || kind == .zoom
     }
 
     private func deleteSelectedMark() {
-        guard canDeleteSelected, let id = selectedID else { return }
+        let id = deleteToastMarkID ?? selectedID
+        guard let id, let mark = marks.first(where: { $0.id == id }), Self.isDeletableKind(mark.kind) else { return }
         pushUndo()
         marks.removeAll { $0.id == id }
         selectedID = nil
+        dismissDeleteToast()
+    }
+
+    private func dismissDeleteToast() {
+        deleteHoldTask?.cancel()
+        deleteHoldTask = nil
+        deleteToastMarkID = nil
+        selectPress = nil
+    }
+
+    private func deleteToastPosition(for mark: Markup, in frame: CGRect) -> CGPoint {
+        let rect = denormalize(mark.rect, in: frame)
+        return CGPoint(x: rect.midX, y: max(rect.minY - 28, frame.minY + 8))
     }
 
     private var activeZoomScale: CGFloat {
@@ -338,6 +380,24 @@ struct VideoAnnotationView: View {
     private func drag(in size: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
+                let viewDistance = hypot(
+                    value.location.x - value.startLocation.x,
+                    value.location.y - value.startLocation.y
+                )
+                if tool == .select {
+                    if selectPress == nil {
+                        armSelectPress(at: normalize(value.startLocation, in: size))
+                    }
+                    if viewDistance > 12 {
+                        selectPress?.moved = true
+                        deleteHoldTask?.cancel()
+                        deleteHoldTask = nil
+                        if deleteToastMarkID != nil {
+                            dismissDeleteToast()
+                        }
+                    }
+                    return
+                }
                 guard tool == .zoom else { return }
                 let start = normalize(value.startLocation, in: size)
                 let current = normalize(value.location, in: size)
@@ -349,6 +409,7 @@ struct VideoAnnotationView: View {
                 )
             }
             .onEnded { value in
+                let toasted = selectPress?.toasted == true
                 let end = normalize(value.location, in: size)
                 let start = normalize(value.startLocation, in: size)
                 let distance = hypot(end.x - start.x, end.y - start.y)
@@ -367,19 +428,49 @@ struct VideoAnnotationView: View {
                         selectedID = mark.id
                     }
                 case .select:
+                    if toasted {
+                        selectPress = nil
+                        deleteHoldTask?.cancel()
+                        deleteHoldTask = nil
+                        break
+                    }
                     if distance < 0.03 {
                         let hit = marks.reversed().first { $0.isVisible(at: currentTime) && $0.contains(end) }
                         if let hit, hit.kind == .text, hit.id == selectedID {
+                            dismissDeleteToast()
                             beginEditing(hit)
                         } else {
                             selectedID = hit?.id
+                            if hit?.id != deleteToastMarkID {
+                                dismissDeleteToast()
+                            }
                         }
                     }
+                    selectPress = nil
+                    deleteHoldTask?.cancel()
+                    deleteHoldTask = nil
                 default:
                     break
                 }
                 liveRect = nil
             }
+    }
+
+    private func armSelectPress(at normStart: CGPoint) {
+        let hit = marks.reversed().first { $0.isVisible(at: currentTime) && $0.contains(normStart) }
+        let canDelete = hit.map { Self.isDeletableKind($0.kind) } ?? false
+        selectPress = VideoSelectPressState(hitID: hit?.id, canDelete: canDelete)
+        deleteHoldTask?.cancel()
+        guard canDelete, let id = hit?.id else { return }
+        deleteHoldTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
+            guard let press = selectPress, !press.moved, press.hitID == id else { return }
+            selectedID = id
+            deleteToastMarkID = id
+            selectPress?.toasted = true
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }
     }
 
     private func beginNewText() {

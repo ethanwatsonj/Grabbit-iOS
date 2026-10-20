@@ -13,8 +13,10 @@ nonisolated enum AnnotationTool: String, CaseIterable, Identifiable, Sendable {
 
     var id: String { rawValue }
 
-    static let screenshotTools: [AnnotationTool] = [.crop, .spotlight, .emoji, .text, .select]
-    static let videoTools: [AnnotationTool] = [.select, .zoom, .text]
+    /// Crop is the only persistent mode; spotlight / sticker / text are insert actions.
+    static let screenshotTools: [AnnotationTool] = [.crop, .spotlight, .emoji, .text]
+    /// Zoom is the only persistent mode; text is an insert action.
+    static let videoTools: [AnnotationTool] = [.zoom, .text]
 
     var symbol: String {
         switch self {
@@ -46,6 +48,29 @@ struct AnnotationSnapshot: Equatable {
 
     static func == (lhs: AnnotationSnapshot, rhs: AnnotationSnapshot) -> Bool {
         lhs.marks == rhs.marks && lhs.selectedID == rhs.selectedID && lhs.image === rhs.image
+    }
+}
+
+/// Floating trash control that appears near a held sticker, text, or spotlight.
+struct AnnotationDeleteToast: View {
+    var action: () -> Void
+
+    var body: some View {
+        Button(role: .destructive, action: action) {
+            Image(systemName: "trash.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(DesignTokens.Color.danger)
+                .frame(width: 48, height: 40)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(DesignTokens.Color.surface, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(DesignTokens.Color.separator.opacity(0.6), lineWidth: 0.5)
+        )
+        .shadow(color: .black.opacity(0.14), radius: 8, y: 2)
+        .accessibilityLabel("Delete")
     }
 }
 

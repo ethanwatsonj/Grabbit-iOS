@@ -27,6 +27,13 @@ enum GrabbitToolDragPhase {
     case ended
 }
 
+enum GrabbitToolRailChrome {
+    /// Compact floating pill (design-system / overlays).
+    case floating
+    /// Edge-to-edge bar docked to the bottom of the screen.
+    case bottomBar
+}
+
 struct GrabbitToolFrameKey: PreferenceKey {
     static var defaultValue: [String: CGRect] = [:]
 
@@ -45,6 +52,7 @@ struct GrabbitToolRail<Trailing: View>: View {
     /// Tools that can be dragged in the `annotationStage` coordinate space. A completed drag does not also fire `onSelect`.
     var dragIDs: Set<String> = []
     var onDrag: ((String, GrabbitToolDragPhase, CGPoint) -> Void)?
+    var chrome: GrabbitToolRailChrome
     private var trailing: Trailing
     @State private var consumedLongPressID: String?
     @State private var consumedDragID: String?
@@ -58,6 +66,7 @@ struct GrabbitToolRail<Trailing: View>: View {
         longPressID: String? = nil,
         dragIDs: Set<String> = [],
         onDrag: ((String, GrabbitToolDragPhase, CGPoint) -> Void)? = nil,
+        chrome: GrabbitToolRailChrome = .floating,
         @ViewBuilder trailing: () -> Trailing
     ) {
         self.items = items
@@ -67,11 +76,52 @@ struct GrabbitToolRail<Trailing: View>: View {
         self.longPressID = longPressID
         self.dragIDs = dragIDs
         self.onDrag = onDrag
+        self.chrome = chrome
         self.trailing = trailing()
     }
 
     var body: some View {
-        HStack(spacing: dragIDs.isEmpty ? 2 : 8) {
+        Group {
+            switch chrome {
+            case .floating:
+                floatingChrome
+            case .bottomBar:
+                bottomBarChrome
+            }
+        }
+    }
+
+    private var floatingChrome: some View {
+        toolRow(spacing: dragIDs.isEmpty ? 2 : 8, expandsTools: false)
+            .padding(Self.inset)
+            .background {
+                RoundedRectangle(cornerRadius: Self.shellRadius, style: .continuous)
+                    .fill(DesignTokens.Color.surface)
+                    .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
+            }
+    }
+
+    private var bottomBarChrome: some View {
+        toolRow(spacing: 0, expandsTools: true)
+            .padding(.horizontal, DesignTokens.Spacing.sm)
+            .padding(.top, Self.inset)
+            .padding(.bottom, Self.inset)
+            .frame(maxWidth: .infinity)
+            .background {
+                DesignTokens.Color.surface
+                    .ignoresSafeArea(edges: .bottom)
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(DesignTokens.Color.separator)
+                            .frame(height: 1)
+                            .opacity(0.9)
+                    }
+            }
+    }
+
+    @ViewBuilder
+    private func toolRow(spacing: CGFloat, expandsTools: Bool) -> some View {
+        HStack(spacing: spacing) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 if showsChipDivider(before: index) {
                     Capsule()
@@ -79,15 +129,14 @@ struct GrabbitToolRail<Trailing: View>: View {
                         .frame(width: 1, height: 28)
                         .padding(.horizontal, 2)
                 }
-                toolControl(item)
+                if expandsTools {
+                    toolControl(item)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    toolControl(item)
+                }
             }
             trailing
-        }
-        .padding(Self.inset)
-        .background {
-            RoundedRectangle(cornerRadius: Self.shellRadius, style: .continuous)
-                .fill(DesignTokens.Color.surface)
-                .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
         }
     }
 
@@ -159,32 +208,24 @@ struct GrabbitToolRail<Trailing: View>: View {
         return previous != current
     }
 
-    /// A labeled mode button. Reads as something you tap to activate.
+    /// Icon-only mode button. Title stays on accessibilityLabel.
     private func labeledTool(_ item: GrabbitToolItem, selected: Bool) -> some View {
-        VStack(spacing: 2) {
-            Image(systemName: item.symbol)
-                .font(.system(size: 16, weight: .semibold))
-                .frame(width: Self.iconSide, height: Self.iconSide)
-            Text(item.title)
-                .font(DesignTokens.Typography.caption)
-                .lineLimit(1)
-        }
-        .frame(minWidth: 64, minHeight: 44)
-        .foregroundStyle(selected ? DesignTokens.Color.textOnPrimary : DesignTokens.Color.textPrimary)
-        .background(
-            selected ? DesignTokens.Color.primary : Color.clear,
-            in: RoundedRectangle(cornerRadius: Self.itemRadius, style: .continuous)
-        )
+        Image(systemName: item.symbol)
+            .font(.system(size: 17, weight: .semibold))
+            .frame(width: Self.chipSide, height: Self.chipSide)
+            .foregroundStyle(selected ? DesignTokens.Color.textOnPrimary : DesignTokens.Color.textPrimary)
+            .background(
+                selected ? DesignTokens.Color.primary : Color.clear,
+                in: RoundedRectangle(cornerRadius: Self.itemRadius, style: .continuous)
+            )
     }
 
-    /// A separate disc you can pick up. The tray stays a capsule; each asset is its own circle.
+    /// Icon-only drag handle. Same hit target as before; no disc behind the symbol.
     private func dragChip(_ item: GrabbitToolItem, lifted: Bool) -> some View {
         Image(systemName: item.symbol)
             .font(.system(size: 17, weight: .semibold))
             .frame(width: Self.chipSide, height: Self.chipSide)
             .foregroundStyle(DesignTokens.Color.textPrimary)
-            .background(Self.chipFill, in: Circle())
-            .shadow(color: .black.opacity(lifted ? 0 : 0.14), radius: lifted ? 0 : 5, y: lifted ? 0 : 2)
             .scaleEffect(lifted ? 0.9 : 1)
             .opacity(lifted ? 0.35 : 1)
             .animation(.spring(response: 0.28, dampingFraction: 0.72), value: lifted)
@@ -193,22 +234,8 @@ struct GrabbitToolRail<Trailing: View>: View {
     private static var itemRadius: CGFloat { DesignTokens.Radius.md }
     private static var inset: CGFloat { 6 }
     private static var shellRadius: CGFloat { itemRadius + inset }
-    /// Shared slot so every symbol occupies the same box, centered.
-    private static var iconSide: CGFloat { 24 }
-    /// Disc diameter for assets that drag onto the canvas.
+    /// Shared hit target so every tool occupies the same box, centered.
     private static var chipSide: CGFloat { 44 }
-    /// One step off the tray so each circle reads as its own object.
-    private static var chipFill: Color {
-        Color(uiColor: UIColor { traits in
-            let hex = traits.userInterfaceStyle == .dark
-                ? DesignTokens.Palette.neutral[7]
-                : DesignTokens.Palette.neutral[2]
-            let red = CGFloat((hex >> 16) & 0xFF) / 255
-            let green = CGFloat((hex >> 8) & 0xFF) / 255
-            let blue = CGFloat(hex & 0xFF) / 255
-            return UIColor(red: red, green: green, blue: blue, alpha: 1)
-        })
-    }
 }
 
 extension GrabbitToolRail where Trailing == EmptyView {
@@ -219,7 +246,8 @@ extension GrabbitToolRail where Trailing == EmptyView {
         onLongPress: ((String) -> Void)? = nil,
         longPressID: String? = nil,
         dragIDs: Set<String> = [],
-        onDrag: ((String, GrabbitToolDragPhase, CGPoint) -> Void)? = nil
+        onDrag: ((String, GrabbitToolDragPhase, CGPoint) -> Void)? = nil,
+        chrome: GrabbitToolRailChrome = .floating
     ) {
         self.init(
             items: items,
@@ -229,6 +257,7 @@ extension GrabbitToolRail where Trailing == EmptyView {
             longPressID: longPressID,
             dragIDs: dragIDs,
             onDrag: onDrag,
+            chrome: chrome,
             trailing: { EmptyView() }
         )
     }
@@ -239,25 +268,17 @@ extension GrabbitToolRail where Trailing == EmptyView {
     VStack(spacing: 24) {
         GrabbitToolRail(
             items: [
-                GrabbitToolItem(id: "select", title: "Select", symbol: "lasso"),
-                GrabbitToolItem(id: "spotlight", title: "Spotlight", symbol: "squareshape.dotted.squareshape"),
-            ],
-            selectedID: "spotlight",
-            onSelect: { _ in }
-        )
-        GrabbitToolRail(
-            items: [
                 GrabbitToolItem(id: "crop", title: "Crop", symbol: "crop"),
-                GrabbitToolItem(id: "select", title: "Select", symbol: "lasso"),
                 GrabbitToolItem(id: "spotlight", title: "Spotlight", symbol: "squareshape.dotted.squareshape"),
                 GrabbitToolItem(id: "emoji", title: "Sticker", symbol: "face.smiling"),
                 GrabbitToolItem(id: "text", title: "Text", symbol: "textformat"),
             ],
-            selectedID: "select",
+            selectedID: "crop",
             onSelect: { _ in },
-            dragIDs: ["spotlight", "emoji", "text"]
+            dragIDs: ["spotlight", "emoji", "text"],
+            chrome: .bottomBar
         )
     }
-    .padding()
+    .frame(maxHeight: .infinity, alignment: .bottom)
     .background(DesignTokens.Color.background)
 }

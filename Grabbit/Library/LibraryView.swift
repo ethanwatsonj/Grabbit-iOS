@@ -126,14 +126,18 @@ private struct LibraryScreen: View {
     }
 
     private var libraryTopBar: some View {
-        GrabbitTopBar(title: navigationTitle) {
+        // Scheme-locked ink so safeAreaBar / materials cannot flip label colors from
+        // captures scrolling underneath — only the app light/dark appearance.
+        let primary = DesignTokens.Color.textPrimary(colorScheme)
+        let secondary = DesignTokens.Color.textSecondary(colorScheme)
+        return GrabbitTopBar(title: navigationTitle, titleColor: primary) {
             if isProjectsLayout, openedProjectID != nil {
                 Button {
                     closeOpenedProject()
                 } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                        .foregroundStyle(primary)
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Back")
@@ -143,7 +147,7 @@ private struct LibraryScreen: View {
                 } label: {
                     Image(systemName: "gearshape")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                        .foregroundStyle(primary)
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Settings")
@@ -154,7 +158,7 @@ private struct LibraryScreen: View {
             } else {
                 Button(isSelecting ? "Cancel" : "Select", action: toggleSelecting)
                     .font(DesignTokens.Typography.font(size: 15, weight: .regular))
-                    .foregroundStyle(DesignTokens.Color.textSecondary)
+                    .foregroundStyle(secondary)
                     .padding(.trailing, DesignTokens.Spacing.md)
                     .frame(minHeight: 44)
                     .opacity(visibleEntries.isEmpty && !isSelecting ? 0.4 : 1)
@@ -177,11 +181,11 @@ private struct LibraryScreen: View {
             // must not follow the photos scrolling underneath.
             ZStack {
                 Rectangle().fill(.thinMaterial)
-                Rectangle().fill(DesignTokens.Color.background.opacity(0.88))
+                Rectangle().fill(DesignTokens.Color.background(colorScheme).opacity(0.88))
             }
-            .environment(\.colorScheme, colorScheme)
             .ignoresSafeArea(edges: .top)
         }
+        .environment(\.colorScheme, colorScheme)
     }
 
     /// Grid, empty state, and daily tidy panel, so they can move under the frosted header.
@@ -439,7 +443,8 @@ private struct LibraryScreen: View {
 
     private func listThumbnail(_ entry: LibraryEntry) -> some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.sm, style: .continuous)
-        let image = entry.thumbnailURL.flatMap { ThumbnailCache.image(at: $0) }
+        let thumbURL = entry.thumbnailURL
+        let image = thumbURL.flatMap { ThumbnailCache.image(at: $0) }
         return ZStack {
             shape.fill(DesignTokens.Color.separator)
             if let image {
@@ -455,6 +460,7 @@ private struct LibraryScreen: View {
         .frame(width: 56, height: 56)
         .clipShape(shape)
         .contentShape(shape)
+        .id(thumbURL.map { ThumbnailCache.generation(at: $0) } ?? 0)
         .accessibilityHidden(true)
     }
 
@@ -909,22 +915,22 @@ private struct LibraryScreen: View {
         }
         .overlay(alignment: .bottom) {
             Rectangle()
-                .fill(DesignTokens.Color.separator)
+                .fill(DesignTokens.Color.separator(colorScheme))
                 .frame(height: 1)
         }
     }
 
     private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        let primary = DesignTokens.Color.textPrimary(colorScheme)
+        let surface = DesignTokens.Color.surface(colorScheme)
+        return Button(action: action) {
             Text(title)
                 .font(DesignTokens.Typography.font(size: 13, weight: selected ? .semibold : .medium))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .foregroundStyle(DesignTokens.Color.textPrimary)
+                .foregroundStyle(primary)
                 .background(
-                    selected
-                        ? DesignTokens.Color.textPrimary.opacity(0.08)
-                        : DesignTokens.Color.surface,
+                    selected ? primary.opacity(0.08) : surface,
                     in: Capsule()
                 )
         }
@@ -1314,7 +1320,8 @@ private struct LibraryScreen: View {
 
     @ViewBuilder
     private func thumbnail(_ entry: LibraryEntry) -> some View {
-        let image = entry.thumbnailURL.flatMap { ThumbnailCache.image(at: $0) }
+        let thumbURL = entry.thumbnailURL
+        let image = thumbURL.flatMap { ThumbnailCache.image(at: $0) }
         thumbnailFrame(image)
             .overlay {
                 if let image {
@@ -1338,6 +1345,7 @@ private struct LibraryScreen: View {
                 outgoingWidth: flight?.outgoing[entry.id]?.width ?? 0
             )
             .contentShape(thumbnailShape)
+            .id(thumbURL.map { ThumbnailCache.generation(at: $0) } ?? 0)
     }
 
     private var thumbnailShape: RoundedRectangle {

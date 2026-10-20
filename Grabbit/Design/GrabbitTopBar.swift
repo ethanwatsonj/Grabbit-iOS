@@ -7,6 +7,8 @@ import SwiftUI
 
 struct GrabbitTopBar<Leading: View, Trailing: View>: View {
     var title: String
+    /// Prefer a scheme-locked color when this bar sits over scroll content or glass.
+    var titleColor: Color = DesignTokens.Color.textPrimary
     @ViewBuilder var leading: () -> Leading
     @ViewBuilder var trailing: () -> Trailing
 
@@ -14,7 +16,7 @@ struct GrabbitTopBar<Leading: View, Trailing: View>: View {
         ZStack {
             Text(title)
                 .font(DesignTokens.Typography.font(size: 17, weight: .semibold))
-                .foregroundStyle(DesignTokens.Color.textPrimary)
+                .foregroundStyle(titleColor)
                 .lineLimit(1)
                 .padding(.horizontal, 88)
 

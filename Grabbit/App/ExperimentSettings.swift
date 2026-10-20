@@ -35,20 +35,6 @@ enum LibraryHeaderStyle: String, CaseIterable, Identifiable {
     }
 }
 
-enum ImageToolbarMode: String, CaseIterable, Identifiable {
-    case activate
-    case drag
-
-    var id: String { rawValue }
-
-    var settingsLabel: String {
-        switch self {
-        case .activate: return "Tap to use tool"
-        case .drag: return "Drag onto image"
-        }
-    }
-}
-
 enum TidyMode: String, CaseIterable, Identifiable {
     case manual
     case dailyQueue
@@ -74,7 +60,6 @@ final class ExperimentSettings: ObservableObject {
     private static let tidyModeKey = "experimentTidyMode"
     private static let libraryHeaderStyleKey = "experimentLibraryHeaderStyle"
     private static let libraryLayoutKey = "experimentLibraryLayout"
-    private static let imageToolbarModeKey = "experimentImageToolbarMode"
 
     @Published var tidyMode: TidyMode {
         didSet {
@@ -94,12 +79,6 @@ final class ExperimentSettings: ObservableObject {
         }
     }
 
-    @Published var imageToolbarMode: ImageToolbarMode {
-        didSet {
-            UserDefaults.standard.set(imageToolbarMode.rawValue, forKey: Self.imageToolbarModeKey)
-        }
-    }
-
     private init() {
         let raw = UserDefaults.standard.string(forKey: Self.tidyModeKey)
         tidyMode = TidyMode(rawValue: raw ?? "") ?? .manual
@@ -107,8 +86,6 @@ final class ExperimentSettings: ObservableObject {
         libraryHeaderStyle = LibraryHeaderStyle(rawValue: header ?? "") ?? .solid
         let layout = UserDefaults.standard.string(forKey: Self.libraryLayoutKey)
         libraryLayout = LibraryLayout(rawValue: layout ?? "") ?? .grid
-        let toolbar = UserDefaults.standard.string(forKey: Self.imageToolbarModeKey)
-        imageToolbarMode = ImageToolbarMode(rawValue: toolbar ?? "") ?? .activate
     }
 }
 

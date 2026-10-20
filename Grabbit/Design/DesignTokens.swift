@@ -70,10 +70,32 @@ enum DesignTokens {
         /// Field fill sitting on a surface drawer.
         static let field = adaptive(light: Palette.neutral[1], dark: Palette.neutral[9])
 
+        /// Locked to a known scheme. Use when chrome sits over materials or scroll content;
+        /// dynamic UIColors can flip if the host samples what is behind the bar.
+        static func background(_ scheme: ColorScheme) -> SwiftUI.Color {
+            fixed(light: Palette.neutral[1], dark: Palette.neutral[9], scheme)
+        }
+        static func surface(_ scheme: ColorScheme) -> SwiftUI.Color {
+            fixed(light: Palette.neutral[0], dark: Palette.neutral[8], scheme)
+        }
+        static func textPrimary(_ scheme: ColorScheme) -> SwiftUI.Color {
+            fixed(light: 0x212121, dark: 0xDEDEDE, scheme)
+        }
+        static func textSecondary(_ scheme: ColorScheme) -> SwiftUI.Color {
+            fixed(light: 0x4D4D4D, dark: 0xB3B3B3, scheme)
+        }
+        static func separator(_ scheme: ColorScheme) -> SwiftUI.Color {
+            fixed(light: Palette.neutral[3], dark: Palette.neutral[7], scheme)
+        }
+
         private static func adaptive(light: UInt32, dark: UInt32) -> SwiftUI.Color {
             SwiftUI.Color(uiColor: UIColor { traits in
                 UIColor(hex: traits.userInterfaceStyle == .dark ? dark : light)
             })
+        }
+
+        private static func fixed(light: UInt32, dark: UInt32, _ scheme: ColorScheme) -> SwiftUI.Color {
+            SwiftUI.Color(hex: scheme == .dark ? dark : light)
         }
     }
 

@@ -487,7 +487,9 @@ final class LibraryStore: ObservableObject {
         let root = AppGroupInbox.capturesRoot
         try? FileManager.default.removeItem(at: root.appendingPathComponent(item.path))
         if let thumbnailPath = item.thumbnailPath {
-            try? FileManager.default.removeItem(at: root.appendingPathComponent(thumbnailPath))
+            let thumbURL = root.appendingPathComponent(thumbnailPath)
+            ThumbnailCache.remove(at: thumbURL)
+            try? FileManager.default.removeItem(at: thumbURL)
         }
         if let originalPath = item.originalPath {
             try? FileManager.default.removeItem(at: root.appendingPathComponent(originalPath))
@@ -620,7 +622,8 @@ final class LibraryStore: ObservableObject {
                 stored[index].originalPath = Self.relativePath(of: destination)
             }
             try data.write(to: url, options: .atomic)
-            stored[index].thumbnailPath = Self.writeThumbnail(for: url, id: stored[index].id)
+            // Build the thumb from the in-memory image so ImageIO cannot serve a stale URL decode.
+            stored[index].thumbnailPath = Self.writeThumbnail(from: image, id: stored[index].id)
             persist()
             publish()
             return true
@@ -905,7 +908,7 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    private static func normalizedPNG(_ image: UIImage) -> Data? {
+    nonisolated private static func normalizedPNG(_ image: UIImage) -> Data? {
         let format = UIGraphicsImageRendererFormat()
         format.scale = image.scale
         format.opaque = false
@@ -923,7 +926,19 @@ final class LibraryStore: ObservableObject {
     nonisolated private static let thumbnailMaxPixelSize = 1600
 
     nonisolated private static func writeThumbnail(for url: URL, id: UUID) -> String? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        // Load via Data so ImageIO does not return a cached decode of a previous write.
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return writeThumbnail(from: data, id: id)
+    }
+
+    nonisolated private static func writeThumbnail(from image: UIImage, id: UUID) -> String? {
+        guard let data = normalizedPNG(image) else { return nil }
+        return writeThumbnail(from: data, id: id)
+    }
+
+    nonisolated private static func writeThumbnail(from data: Data, id: UUID) -> String? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: thumbnailMaxPixelSize,
@@ -967,7 +982,11 @@ final class LibraryStore: ObservableObject {
         ]
         CGImageDestinationAddImage(dest, image, properties as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { return nil }
-        return "Thumbnails/\(id.uuidString).jpg"
+        let relative = "Thumbnails/\(id.uuidString).jpg"
+        let cacheURL = AppGroupInbox.capturesRoot.appendingPathComponent(relative)
+        // Replace any prior decode keyed by this stable path (annotate overwrites in place).
+        ThumbnailCache.put(UIImage(cgImage: image), at: cacheURL)
+        return relative
     }
 
     nonisolated private static func imageThumbnailIsSoft(source: URL, thumbnail: URL) -> Bool {

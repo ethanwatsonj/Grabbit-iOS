@@ -11,9 +11,15 @@ private struct DraggedAsset {
     var location: CGPoint
 }
 
+private struct SelectPressState {
+    var hitID: UUID?
+    var canDelete: Bool
+    var moved = false
+    var toasted = false
+}
+
 struct ScreenshotAnnotationView: View {
     @EnvironmentObject private var library: LibraryStore
-    @EnvironmentObject private var experiments: ExperimentSettings
     @Environment(\.dismiss) private var dismiss
     @Environment(\.identityDrawerOverlap) private var identityDrawerOverlap
     let entryID: UUID
@@ -24,7 +30,7 @@ struct ScreenshotAnnotationView: View {
     @State private var tool: AnnotationTool = .select
     @State private var selectedID: UUID?
     @State private var liveRect: CGRect?
-    /// Crop region shown as a preview while the crop tool is active; applied when leaving the tool.
+    /// Normalized crop rect while the crop tool is active (starts as the full image); applied when leaving the tool.
     @State private var pendingCrop: CGRect?
     @State private var moveOrigin: CGRect?
     @State private var resizeHandle: SpotlightHandle?
@@ -61,6 +67,10 @@ struct ScreenshotAnnotationView: View {
     @State private var editingStickerID: UUID?
     @State private var sharePayload: SharePayload?
     @State private var sharing = false
+    /// Mark shown under the proximity delete toast after a press-and-hold.
+    @State private var deleteToastMarkID: UUID?
+    @State private var selectPress: SelectPressState?
+    @State private var deleteHoldTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -93,10 +103,6 @@ struct ScreenshotAnnotationView: View {
                         }
                         if !showIdentityDrawer {
                             VStack(spacing: 8) {
-                                if tool == .emoji, !dragPlacesAssets {
-                                    emojiStrip
-                                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                }
                                 if showSpotlightSettings {
                                     SpotlightSettingsPanel(
                                         dimOpacity: Binding(
@@ -111,11 +117,10 @@ struct ScreenshotAnnotationView: View {
                                     )
                                     .padding(.leading, spotlightPanelLeading)
                                     .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.horizontal, DesignTokens.Spacing.lg)
                                 }
                                 annotationTools
                             }
-                            .padding(.horizontal, DesignTokens.Spacing.lg)
-                            .padding(.bottom, DesignTokens.Spacing.lg)
                         }
                     }
                     .coordinateSpace(name: "annotationStage")
@@ -154,17 +159,11 @@ struct ScreenshotAnnotationView: View {
                             .fontWeight(.semibold)
                     } else {
                         HStack(spacing: 8) {
-                            // Keep trash pinned on the left so undo/redo don't shift when selection changes.
-                            Button(role: .destructive, action: deleteSelectedMark) {
-                                Image(systemName: "trash")
-                            }
-                            .accessibilityLabel("Delete")
-                            .disabled(!canDeleteSelected)
                             Button(action: undo) {
                                 Image(systemName: "arrow.uturn.backward")
                             }
                             .accessibilityLabel("Undo")
-                            .disabled(undoStack.isEmpty && pendingCrop == nil)
+                            .disabled(undoStack.isEmpty && !hasPendingCropAdjustment)
                             Button(action: redo) {
                                 Image(systemName: "arrow.uturn.forward")
                             }
@@ -196,7 +195,10 @@ struct ScreenshotAnnotationView: View {
             }
             .captureIdentityDrawer(isPresented: $showIdentityDrawer, entryID: entryID)
             .onChange(of: composingText) { _, composing in
-                if composing { showIdentityDrawer = false }
+                if composing {
+                    showIdentityDrawer = false
+                    dismissDeleteToast()
+                }
             }
             .onChange(of: marks.map(\.stickerURL)) { _, _ in
                 refreshStickerImages()
@@ -204,16 +206,11 @@ struct ScreenshotAnnotationView: View {
             .onChange(of: tool) { previous, tool in
                 if previous == .crop, tool != .crop {
                     commitPendingCropIfNeeded()
+                    restoreCropViewport()
                 }
-                if tool == .emoji {
-                    SlackmojiCatalog.shared.loadIfNeeded()
-                    ensureStickerSelection()
+                if tool == .crop, previous != .crop {
+                    beginCropSession()
                 }
-            }
-            .onChange(of: experiments.imageToolbarMode) { _, mode in
-                guard mode == .drag else { return }
-                guard tool == .text || tool == .emoji || tool == .spotlight else { return }
-                tool = .select
             }
             .onChange(of: showSlackmojiPicker) { _, showing in
                 if !showing { editingStickerID = nil }
@@ -227,6 +224,7 @@ struct ScreenshotAnnotationView: View {
                     } else {
                         emoji = item.name
                         stickerURL = item.imageURL.absoluteString
+                        insertStickerAtCenter()
                     }
                     showSlackmojiPicker = false
                     refreshStickerImages(including: item.imageURL)
@@ -260,10 +258,10 @@ struct ScreenshotAnnotationView: View {
                         }
                         if tool == .crop {
                             drawCropPreview(in: frame, context: &context)
-                        } else if let liveRect, tool != .spotlight {
+                        } else if let liveRect {
                             let rect = denormalize(liveRect, in: frame)
                             context.stroke(Path(rect), with: .color(.white), lineWidth: 1.5)
-                        } else if (tool == .spotlight || tool == .select), let selected = selectedMark, selected.kind == .spotlight {
+                        } else if tool == .select, let selected = selectedMark, selected.kind == .spotlight {
                             drawSpotlightHandles(around: denormalize(selected.rect, in: frame), context: &context)
                         }
                     }
@@ -288,7 +286,18 @@ struct ScreenshotAnnotationView: View {
                     onDragCancelled: cancelDrag
                 )
                 .frame(width: proxy.size.width, height: proxy.size.height)
+                .allowsHitTesting(deleteToastMarkID == nil)
+
+                if let toastMark = deleteToastMark {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { dismissDeleteToast() }
+                    AnnotationDeleteToast(action: deleteSelectedMark)
+                        .position(deleteToastPosition(for: toastMark, frame: frame, canvasSize: proxy.size))
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                }
             }
+            .animation(.spring(response: 0.28, dampingFraction: 0.82), value: deleteToastMarkID)
             .offset(y: -drawerLift(in: proxy.size))
             .animation(.spring(response: 0.34, dampingFraction: 0.9), value: identityDrawerOverlap)
             .clipped()
@@ -297,74 +306,51 @@ struct ScreenshotAnnotationView: View {
         }
     }
 
-    private var emojiStrip: some View {
-        StickerPreviewStrip(
-            selectedURL: $stickerURL,
-            selectedName: $emoji,
-            onOpenLibrary: { showSlackmojiPicker = true }
-        )
-    }
-
     private func ensureStickerSelection() {
         guard stickerURL.isEmpty, let first = SlackmojiCatalog.shared.entries.first else { return }
         emoji = first.name
         stickerURL = first.imageURL.absoluteString
     }
 
-    private var dragPlacesAssets: Bool {
-        experiments.imageToolbarMode == .drag
-    }
-
-    private var draggableToolIDs: Set<String> {
+    private var insertToolIDs: Set<String> {
         [AnnotationTool.spotlight.rawValue, AnnotationTool.emoji.rawValue, AnnotationTool.text.rawValue]
-    }
-
-    /// Tap tools stay together. Assets you drag onto the image sit in their own group.
-    private var toolbarTools: [AnnotationTool] {
-        guard dragPlacesAssets else { return AnnotationTool.screenshotTools }
-        return [.crop, .select, .spotlight, .emoji, .text]
     }
 
     private var annotationTools: some View {
         GrabbitToolRail(
-            items: toolbarTools.map { GrabbitToolItem($0) },
-            selectedID: tool.rawValue,
+            items: AnnotationTool.screenshotTools.map { GrabbitToolItem($0) },
+            selectedID: tool == .crop ? AnnotationTool.crop.rawValue : nil,
             onSelect: { id in
                 guard let item = AnnotationTool(rawValue: id) else { return }
-                if dragPlacesAssets {
-                    guard item == .crop || item == .select else { return }
-                    dismissSpotlightSettings()
-                    tool = item
-                    return
-                }
-                if item == .spotlight, showSpotlightSettings, tool == .spotlight {
-                    dismissSpotlightSettings()
-                    return
-                }
-                if item != .spotlight {
-                    dismissSpotlightSettings()
-                }
-                if item == .text {
+                dismissSpotlightSettings()
+                switch item {
+                case .crop:
+                    tool = tool == .crop ? .select : .crop
+                case .text:
                     beginNewText()
-                } else {
-                    tool = item
+                case .emoji:
+                    beginStickerInsert()
+                case .spotlight:
+                    insertSpotlightAtCenter()
+                default:
+                    break
                 }
             },
-            onLongPress: { id in
-                guard id == AnnotationTool.spotlight.rawValue else { return }
-                presentSpotlightSettings()
-            },
-            longPressID: dragPlacesAssets ? nil : AnnotationTool.spotlight.rawValue,
-            dragIDs: dragPlacesAssets ? draggableToolIDs : [],
+            dragIDs: insertToolIDs,
             onDrag: { id, phase, location in
                 guard let item = AnnotationTool(rawValue: id) else { return }
+                if phase == .changed, item == .emoji {
+                    SlackmojiCatalog.shared.loadIfNeeded()
+                    ensureStickerSelection()
+                }
                 switch phase {
                 case .changed:
                     draggedAsset = DraggedAsset(tool: item, location: location)
                 case .ended:
                     dropDraggedAsset(item, at: location)
                 }
-            }
+            },
+            chrome: .bottomBar
         )
     }
 
@@ -397,6 +383,12 @@ struct ScreenshotAnnotationView: View {
         }
     }
 
+    private func leaveCropIfNeeded() {
+        guard tool == .crop else { return }
+        commitPendingCropIfNeeded()
+        tool = .select
+    }
+
     private func dropDraggedAsset(_ kind: AnnotationTool, at stagePoint: CGPoint) {
         draggedAsset = nil
         guard !railContains(stagePoint) else { return }
@@ -404,10 +396,7 @@ struct ScreenshotAnnotationView: View {
         let currentFrame = imageFrame(in: stageSize)
         let content = contentPoint(stagePoint, in: stageSize)
         guard currentFrame.contains(content) else { return }
-        if tool == .crop {
-            commitPendingCropIfNeeded()
-            tool = .select
-        }
+        leaveCropIfNeeded()
         let frame = imageFrame(in: stageSize)
         guard frame.width > 1, frame.height > 1 else { return }
         let point = normalize(content, in: frame)
@@ -430,6 +419,7 @@ struct ScreenshotAnnotationView: View {
             marks.append(mark)
             selectedID = mark.id
         case .emoji:
+            ensureStickerSelection()
             let mark = Markup(
                 kind: .emoji,
                 rect: placedStickerRect(at: point),
@@ -453,6 +443,52 @@ struct ScreenshotAnnotationView: View {
         default:
             dropNoOpUndo()
         }
+        tool = .select
+    }
+
+    private func beginStickerInsert() {
+        leaveCropIfNeeded()
+        editingStickerID = nil
+        SlackmojiCatalog.shared.loadIfNeeded()
+        ensureStickerSelection()
+        showSlackmojiPicker = true
+    }
+
+    private func insertStickerAtCenter() {
+        leaveCropIfNeeded()
+        guard stageSize.width > 1, stageSize.height > 1 else { return }
+        let frame = imageFrame(in: stageSize)
+        guard frame.width > 1, frame.height > 1 else { return }
+        ensureStickerSelection()
+        pushUndo()
+        let mark = Markup(
+            kind: .emoji,
+            rect: placedStickerRect(at: CGPoint(x: 0.5, y: 0.5)),
+            text: emoji.isEmpty ? "sticker" : emoji,
+            stickerURL: stickerURL
+        )
+        marks.append(mark)
+        selectedID = mark.id
+        tool = .select
+        if let url = URL(string: stickerURL), !stickerURL.isEmpty {
+            refreshStickerImages(including: url)
+        }
+    }
+
+    private func insertSpotlightAtCenter() {
+        leaveCropIfNeeded()
+        guard stageSize.width > 1, stageSize.height > 1 else { return }
+        let frame = imageFrame(in: stageSize)
+        guard frame.width > 1, frame.height > 1 else { return }
+        pushUndo()
+        let mark = Markup(
+            kind: .spotlight,
+            rect: placedSpotlightRect(at: CGPoint(x: 0.5, y: 0.5), frame: frame),
+            dimOpacity: spotlightDim,
+            blurRadius: spotlightBlur
+        )
+        marks.append(mark)
+        selectedID = mark.id
         tool = .select
     }
 
@@ -487,12 +523,12 @@ struct ScreenshotAnnotationView: View {
         switch mark.kind {
         case .text:
             beginEditing(mark)
-        case .emoji where dragPlacesAssets:
+        case .emoji:
             editingStickerID = mark.id
             stickerURL = mark.stickerURL
             emoji = mark.text.isEmpty ? "😀" : mark.text
             showSlackmojiPicker = true
-        case .spotlight where dragPlacesAssets:
+        case .spotlight:
             if showSpotlightSettings {
                 dismissSpotlightSettings()
             } else {
@@ -512,24 +548,52 @@ struct ScreenshotAnnotationView: View {
         marks.first { $0.id == selectedID }
     }
 
-    private var canDeleteSelected: Bool {
-        guard let kind = selectedMark?.kind else { return false }
-        return kind == .text || kind == .emoji || kind == .spotlight
+    private var deleteToastMark: Markup? {
+        guard let deleteToastMarkID else { return nil }
+        return marks.first { $0.id == deleteToastMarkID }
     }
 
     private var canRevert: Bool {
-        !marks.isEmpty || image !== originalImage || pendingCrop != nil
+        !marks.isEmpty || image !== originalImage || hasPendingCropAdjustment
+    }
+
+    /// True when crop mode has a rect smaller than the full image.
+    private var hasPendingCropAdjustment: Bool {
+        guard tool == .crop, let pendingCrop else { return false }
+        return Self.isMeaningfulCrop(pendingCrop)
+    }
+
+    private static func isDeletableKind(_ kind: AnnotationTool) -> Bool {
+        kind == .text || kind == .emoji || kind == .spotlight
     }
 
     private func deleteSelectedMark() {
-        guard canDeleteSelected, let id = selectedID else { return }
+        let id = deleteToastMarkID ?? selectedID
+        guard let id, let mark = marks.first(where: { $0.id == id }), Self.isDeletableKind(mark.kind) else { return }
         pushUndo()
         marks.removeAll { $0.id == id }
         selectedID = nil
         editingStickerID = nil
+        dismissDeleteToast()
         if showSpotlightSettings {
             dismissSpotlightSettings()
         }
+    }
+
+    private func dismissDeleteToast() {
+        deleteHoldTask?.cancel()
+        deleteHoldTask = nil
+        deleteToastMarkID = nil
+    }
+
+    private func deleteToastPosition(for mark: Markup, frame: CGRect, canvasSize: CGSize) -> CGPoint {
+        let rect = denormalize(mark.rect, in: frame)
+        let content = CGPoint(x: rect.midX, y: max(rect.minY - 28, frame.minY + 8))
+        let center = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
+        return CGPoint(
+            x: center.x + (content.x - center.x) * viewportScale + viewportOffset.width,
+            y: center.y + (content.y - center.y) * viewportScale + viewportOffset.height
+        )
     }
 
     private func load() {
@@ -551,12 +615,17 @@ struct ScreenshotAnnotationView: View {
         selectedID = nil
         pendingCrop = nil
         liveRect = nil
-        viewportScale = 1
-        viewportOffset = .zero
+        moveOrigin = nil
+        resizeHandle = nil
+        if tool == .crop {
+            tool = .select
+        } else {
+            restoreCropViewport()
+        }
     }
 
     private func saveAndClose() {
-        commitPendingCropIfNeeded()
+        leaveCropIfNeeded()
         let snapshot = marks
         let base = image
         Task {
@@ -569,7 +638,7 @@ struct ScreenshotAnnotationView: View {
 
     private func shareAnnotated() async {
         guard !sharing else { return }
-        commitPendingCropIfNeeded()
+        leaveCropIfNeeded()
         sharing = true
         defer { sharing = false }
         guard let flattened = await flattenedImage(base: image, marks: marks),
@@ -627,40 +696,40 @@ struct ScreenshotAnnotationView: View {
     }
 
     private func handleDragChanged(start: CGPoint, current: CGPoint, frame: CGRect, canvasSize: CGSize) {
-        if showSpotlightSettings {
-            let moved = hypot(current.x - start.x, current.y - start.y)
-            if !dragPlacesAssets || moved > 12 {
-                dismissSpotlightSettings()
-            }
+        let viewDistance = hypot(current.x - start.x, current.y - start.y)
+        if showSpotlightSettings, viewDistance > 12 {
+            dismissSpotlightSettings()
         }
         guard frame.width > 1, frame.height > 1 else { return }
         let contentStart = contentPoint(start, in: canvasSize)
         let contentCurrent = contentPoint(current, in: canvasSize)
-        let start = normalize(contentStart, in: frame)
-        let current = normalize(contentCurrent, in: frame)
+        let normStart = normalize(contentStart, in: frame)
+        let normCurrent = normalize(contentCurrent, in: frame)
         switch tool {
-        case .spotlight:
-            if moveOrigin != nil || beginSpotlightEditIfNeeded(at: contentStart, frame: frame) {
-                applySpotlightEdit(from: start, to: current)
-            } else {
-                liveRect = rect(from: start, to: current)
-            }
         case .crop:
-            liveRect = rect(from: start, to: current)
+            updateCropDrag(from: normStart, to: normCurrent, contentStart: contentStart, frame: frame)
         case .select:
+            if selectPress == nil {
+                armSelectPress(at: normStart, contentPoint: contentStart, frame: frame)
+            }
             if moveOrigin == nil {
-                let editingSpotlight = beginSpotlightEditIfNeeded(at: contentStart, frame: frame)
-                if !editingSpotlight, let selected = selectedMark, selected.contains(start) {
-                    pushUndo()
-                    moveOrigin = selected.rect
+                if beginSpotlightHandleIfNeeded(at: contentStart, frame: frame) {
+                    markSelectPressMoved()
+                } else if viewDistance > 12 {
+                    markSelectPressMoved()
+                    if !beginSpotlightBodyMoveIfNeeded(at: contentStart, frame: frame),
+                       let selected = selectedMark, selected.contains(normStart) {
+                        pushUndo()
+                        moveOrigin = selected.rect
+                    }
                 }
             }
             if let origin = moveOrigin, let selectedID, let index = marks.firstIndex(where: { $0.id == selectedID }) {
                 if marks[index].kind == .spotlight {
-                    applySpotlightEdit(from: start, to: current)
+                    applySpotlightEdit(from: normStart, to: normCurrent)
                 } else {
                     marks[index].rect = origin
-                        .offsetBy(dx: current.x - start.x, dy: current.y - start.y)
+                        .offsetBy(dx: normCurrent.x - normStart.x, dy: normCurrent.y - normStart.y)
                         .clampedToUnitImage()
                 }
             }
@@ -670,49 +739,37 @@ struct ScreenshotAnnotationView: View {
     }
 
     private func handleDragEnded(start: CGPoint, end: CGPoint, frame: CGRect, canvasSize: CGSize) {
-        let editedSpotlight = moveOrigin != nil
+        let toasted = selectPress?.toasted == true
         defer {
             liveRect = nil
             moveOrigin = nil
             resizeHandle = nil
+            clearSelectPress()
         }
         guard frame.width > 1 else { return }
         let contentEnd = contentPoint(end, in: canvasSize)
-        let start = normalize(contentPoint(start, in: canvasSize), in: frame)
-        let end = normalize(contentEnd, in: frame)
-        let distance = hypot(end.x - start.x, end.y - start.y)
+        let normStart = normalize(contentPoint(start, in: canvasSize), in: frame)
+        let normEnd = normalize(contentEnd, in: frame)
+        let distance = hypot(normEnd.x - normStart.x, normEnd.y - normStart.y)
         switch tool {
-        case .spotlight:
-            if editedSpotlight {
-                dropNoOpUndo()
-            } else if let liveRect, liveRect.width > 0.02, liveRect.height > 0.02 {
-                pushUndo()
-                let mark = Markup(kind: .spotlight, rect: liveRect, dimOpacity: spotlightDim, blurRadius: spotlightBlur)
-                marks.append(mark)
-                selectedID = mark.id
-            }
         case .crop:
-            if let liveRect, liveRect.width > 0.05, liveRect.height > 0.05 {
-                pendingCrop = liveRect
-            }
-        case .emoji:
-            // Finger must land on the image — letterboxing doesn't accept stickers.
-            guard distance < 0.04, frame.contains(contentEnd) else { break }
-            ensureStickerSelection()
-            pushUndo()
-            let mark = Markup(kind: .emoji, rect: placedStickerRect(at: end), text: emoji, stickerURL: stickerURL)
-            marks.append(mark)
-            selectedID = mark.id
-            if let url = URL(string: stickerURL), !stickerURL.isEmpty {
-                refreshStickerImages(including: url)
-            }
+            moveOrigin = nil
+            resizeHandle = nil
         case .select:
+            if toasted {
+                dropNoOpUndo()
+                return
+            }
             if distance < 0.02 {
-                let hit = marks.reversed().first { $0.contains(end) }
+                let hit = marks.reversed().first { $0.contains(normEnd) }
                 if let hit, hit.id == selectedID {
+                    dismissDeleteToast()
                     openSelectedMark(hit)
                 } else {
                     selectedID = hit?.id
+                    if hit?.id != deleteToastMarkID {
+                        dismissDeleteToast()
+                    }
                 }
             }
             dropNoOpUndo()
@@ -721,13 +778,49 @@ struct ScreenshotAnnotationView: View {
         }
     }
 
-    /// Pinch or twist on a sticker's white selection square (or the sticker itself) scales and rotates it. Nil keeps canvas zoom.
+    private func armSelectPress(at normStart: CGPoint, contentPoint: CGPoint, frame: CGRect) {
+        let hit = marks.reversed().first { $0.contains(normStart) }
+        let onHandle: Bool = {
+            guard let hit, hit.kind == .spotlight, selectedMark?.id == hit.id else { return false }
+            return spotlightHandle(at: contentPoint, rect: hit.rect, frame: frame) != nil
+        }()
+        let canDelete = (hit.map { Self.isDeletableKind($0.kind) } ?? false) && !onHandle
+        selectPress = SelectPressState(hitID: hit?.id, canDelete: canDelete)
+        deleteHoldTask?.cancel()
+        guard canDelete, let id = hit?.id else { return }
+        deleteHoldTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard !Task.isCancelled else { return }
+            guard let press = selectPress, !press.moved, press.hitID == id else { return }
+            selectedID = id
+            deleteToastMarkID = id
+            selectPress?.toasted = true
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }
+    }
+
+    private func markSelectPressMoved() {
+        selectPress?.moved = true
+        deleteHoldTask?.cancel()
+        deleteHoldTask = nil
+        if deleteToastMarkID != nil {
+            dismissDeleteToast()
+        }
+    }
+
+    private func clearSelectPress() {
+        deleteHoldTask?.cancel()
+        deleteHoldTask = nil
+        selectPress = nil
+    }
+
+    /// Pinch or twist on a selected sticker scales and rotates it. Nil keeps canvas zoom.
     private func stickerTransformTarget(at point: CGPoint) -> UUID? {
         if let selected = selectedMark, selected.kind == .emoji,
            selected.rect.insetBy(dx: -0.04, dy: -0.04).contains(point) {
             return selected.id
         }
-        guard tool == .select || tool == .emoji else { return nil }
+        guard tool == .select else { return nil }
         return marks.reversed().first { $0.kind == .emoji && $0.contains(point) }?.id
     }
 
@@ -794,6 +887,15 @@ struct ScreenshotAnnotationView: View {
 
     private func cancelDrag() {
         liveRect = nil
+        clearSelectPress()
+        if tool == .crop {
+            if let origin = moveOrigin {
+                pendingCrop = origin
+            }
+            moveOrigin = nil
+            resizeHandle = nil
+            return
+        }
         guard let origin = moveOrigin else { return }
         if let selectedID, let index = marks.firstIndex(where: { $0.id == selectedID }) {
             marks[index].rect = origin
@@ -803,20 +905,89 @@ struct ScreenshotAnnotationView: View {
         dropNoOpUndo()
     }
 
-    /// Starts a move or resize when the finger lands on the selected spotlight. Returns false when this drag should draw a new one.
-    private func beginSpotlightEditIfNeeded(at point: CGPoint, frame: CGRect) -> Bool {
-        guard moveOrigin == nil, let selected = selectedMark, selected.kind == .spotlight else { return false }
-        let edit: SpotlightHandle?
-        if let handle = spotlightHandle(at: point, rect: selected.rect, frame: frame) {
-            edit = handle
-        } else if selected.contains(normalize(point, in: frame)) {
-            edit = nil
-        } else {
-            return false
+    private func beginCropSession() {
+        selectedID = nil
+        dismissDeleteToast()
+        dismissSpotlightSettings()
+        pendingCrop = CGRect(x: 0, y: 0, width: 1, height: 1)
+        liveRect = nil
+        moveOrigin = nil
+        resizeHandle = nil
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.9)) {
+            viewportScale = CropMetrics.viewportScale
+            viewportOffset = .zero
         }
+    }
+
+    private func restoreCropViewport() {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.9)) {
+            viewportScale = 1
+            viewportOffset = .zero
+        }
+    }
+
+    private func updateCropDrag(from start: CGPoint, to current: CGPoint, contentStart: CGPoint, frame: CGRect) {
+        let crop = pendingCrop ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        if moveOrigin == nil {
+            if let handle = spotlightHandle(at: contentStart, rect: crop, frame: frame) {
+                moveOrigin = crop
+                resizeHandle = handle
+            } else if crop.contains(start) {
+                moveOrigin = crop
+                resizeHandle = nil
+            } else {
+                return
+            }
+        }
+        guard let origin = moveOrigin else { return }
+        let delta = CGSize(width: current.x - start.x, height: current.y - start.y)
+        if let resizeHandle {
+            pendingCrop = resizedCrop(origin, handle: resizeHandle, by: delta)
+        } else {
+            pendingCrop = origin
+                .offsetBy(dx: delta.width, dy: delta.height)
+                .clampedToUnitImage()
+        }
+    }
+
+    private func resizedCrop(_ origin: CGRect, handle: SpotlightHandle, by delta: CGSize) -> CGRect {
+        let minimum = CropMetrics.minNormalizedSize
+        var minX = origin.minX
+        var minY = origin.minY
+        var maxX = origin.maxX
+        var maxY = origin.maxY
+        if handle.movesMinX {
+            minX = min(max(0, origin.minX + delta.width), max(0, origin.maxX - minimum))
+        }
+        if handle.movesMaxX {
+            maxX = max(min(1, origin.maxX + delta.width), min(1, origin.minX + minimum))
+        }
+        if handle.movesMinY {
+            minY = min(max(0, origin.minY + delta.height), max(0, origin.maxY - minimum))
+        }
+        if handle.movesMaxY {
+            maxY = max(min(1, origin.maxY + delta.height), min(1, origin.minY + minimum))
+        }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    /// Starts a resize when the finger lands on a spotlight handle.
+    private func beginSpotlightHandleIfNeeded(at point: CGPoint, frame: CGRect) -> Bool {
+        guard moveOrigin == nil, let selected = selectedMark, selected.kind == .spotlight else { return false }
+        guard let handle = spotlightHandle(at: point, rect: selected.rect, frame: frame) else { return false }
         pushUndo()
         moveOrigin = selected.rect
-        resizeHandle = edit
+        resizeHandle = handle
+        return true
+    }
+
+    /// Starts moving the selected spotlight body after the drag clears the hold threshold.
+    private func beginSpotlightBodyMoveIfNeeded(at point: CGPoint, frame: CGRect) -> Bool {
+        guard moveOrigin == nil, let selected = selectedMark, selected.kind == .spotlight else { return false }
+        guard selected.contains(normalize(point, in: frame)) else { return false }
+        pushUndo()
+        moveOrigin = selected.rect
+        resizeHandle = nil
         return true
     }
 
@@ -986,9 +1157,11 @@ struct ScreenshotAnnotationView: View {
     }
 
     private func undo() {
-        if pendingCrop != nil, tool == .crop {
-            pendingCrop = nil
+        if tool == .crop, let pendingCrop, Self.isMeaningfulCrop(pendingCrop) {
+            self.pendingCrop = CGRect(x: 0, y: 0, width: 1, height: 1)
             liveRect = nil
+            moveOrigin = nil
+            resizeHandle = nil
             return
         }
         guard let previous = undoStack.popLast() else { return }
@@ -1014,28 +1187,85 @@ struct ScreenshotAnnotationView: View {
     }
 
     private func commitPendingCropIfNeeded() {
-        guard let pendingCrop, pendingCrop.width > 0.05, pendingCrop.height > 0.05, let image else {
-            self.pendingCrop = nil
-            return
-        }
+        let crop = pendingCrop
+        pendingCrop = nil
+        liveRect = nil
+        moveOrigin = nil
+        resizeHandle = nil
+        guard let crop, Self.isMeaningfulCrop(crop), let image else { return }
         pushUndo()
-        self.image = MarkupRenderer.cropped(image, to: pendingCrop)
+        self.image = MarkupRenderer.cropped(image, to: crop)
         marks.removeAll()
         selectedID = nil
-        self.pendingCrop = nil
-        liveRect = nil
-        viewportScale = 1
-        viewportOffset = .zero
+    }
+
+    private static func isMeaningfulCrop(_ rect: CGRect) -> Bool {
+        guard rect.width > CropMetrics.minNormalizedSize, rect.height > CropMetrics.minNormalizedSize else {
+            return false
+        }
+        let inset: CGFloat = 0.004
+        return rect.minX > inset || rect.minY > inset || rect.maxX < 1 - inset || rect.maxY < 1 - inset
     }
 
     private func drawCropPreview(in frame: CGRect, context: inout GraphicsContext) {
-        guard let crop = liveRect ?? pendingCrop, crop.width > 0.01, crop.height > 0.01 else { return }
+        let crop = pendingCrop ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        guard crop.width > 0.01, crop.height > 0.01 else { return }
         let rect = denormalize(crop, in: frame)
-        var outside = Path()
-        outside.addRect(frame)
-        outside.addRect(rect)
-        context.fill(outside, with: .color(.black.opacity(0.45)), style: FillStyle(eoFill: true, antialiased: true))
-        context.stroke(Path(rect), with: .color(.white), lineWidth: 1.5)
+        let scale = max(viewportScale, 0.25)
+
+        if Self.isMeaningfulCrop(crop) {
+            var outside = Path()
+            outside.addRect(frame)
+            outside.addRect(rect)
+            context.fill(
+                outside,
+                with: .color(.black.opacity(CropMetrics.dimOpacity)),
+                style: FillStyle(eoFill: true, antialiased: true)
+            )
+        }
+
+        // Rule-of-thirds grid (TikTok / Photos style).
+        var grid = Path()
+        for i in 1...2 {
+            let x = rect.minX + rect.width * CGFloat(i) / 3
+            let y = rect.minY + rect.height * CGFloat(i) / 3
+            grid.move(to: CGPoint(x: x, y: rect.minY))
+            grid.addLine(to: CGPoint(x: x, y: rect.maxY))
+            grid.move(to: CGPoint(x: rect.minX, y: y))
+            grid.addLine(to: CGPoint(x: rect.maxX, y: y))
+        }
+        context.stroke(grid, with: .color(.white.opacity(0.35)), lineWidth: 1 / scale)
+        context.stroke(Path(rect), with: .color(.white.opacity(0.9)), lineWidth: CropMetrics.borderWidth / scale)
+        drawCropEdgeHandles(around: rect, context: &context, scale: scale)
+    }
+
+    private func drawCropEdgeHandles(around rect: CGRect, context: inout GraphicsContext, scale: CGFloat) {
+        let arm = min(CropMetrics.handleArm, min(rect.width, rect.height) * 0.22) / scale
+        let thickness = CropMetrics.handleThickness / scale
+        let half = thickness / 2
+
+        func addCorner(_ path: inout Path, at corner: CGPoint, dx: CGFloat, dy: CGFloat) {
+            path.move(to: CGPoint(x: corner.x + dx * arm, y: corner.y))
+            path.addLine(to: CGPoint(x: corner.x, y: corner.y))
+            path.addLine(to: CGPoint(x: corner.x, y: corner.y + dy * arm))
+        }
+
+        var corners = Path()
+        addCorner(&corners, at: CGPoint(x: rect.minX, y: rect.minY), dx: 1, dy: 1)
+        addCorner(&corners, at: CGPoint(x: rect.maxX, y: rect.minY), dx: -1, dy: 1)
+        addCorner(&corners, at: CGPoint(x: rect.minX, y: rect.maxY), dx: 1, dy: -1)
+        addCorner(&corners, at: CGPoint(x: rect.maxX, y: rect.maxY), dx: -1, dy: -1)
+
+        context.stroke(corners, with: .color(.white), style: StrokeStyle(lineWidth: thickness, lineCap: .square, lineJoin: .miter))
+
+        // Mid-edge grips (Apple Photos style).
+        let edgeArm = min(arm * 0.85, min(rect.width, rect.height) * 0.2)
+        var edges = Path()
+        edges.addRect(CGRect(x: rect.midX - edgeArm / 2, y: rect.minY - half, width: edgeArm, height: thickness))
+        edges.addRect(CGRect(x: rect.midX - edgeArm / 2, y: rect.maxY - half, width: edgeArm, height: thickness))
+        edges.addRect(CGRect(x: rect.minX - half, y: rect.midY - edgeArm / 2, width: thickness, height: edgeArm))
+        edges.addRect(CGRect(x: rect.maxX - half, y: rect.midY - edgeArm / 2, width: thickness, height: edgeArm))
+        context.fill(edges, with: .color(.white))
     }
 
     /// How far a centered image can move up so the drawer covers empty space instead of the picture.
@@ -1075,9 +1305,6 @@ struct ScreenshotAnnotationView: View {
     }
 
     private func presentSpotlightSettings() {
-        if !dragPlacesAssets {
-            tool = .spotlight
-        }
         let spots = marks.filter { $0.kind == .spotlight }
         if selectedMark?.kind != .spotlight, spots.count == 1 {
             selectedID = spots[0].id
@@ -1123,10 +1350,7 @@ struct ScreenshotAnnotationView: View {
     }
 
     private func drawSpotlightSuppression(in frame: CGRect, context: inout GraphicsContext) {
-        var spots = marks.filter { $0.kind == .spotlight && $0.rect.width > 0.01 && $0.rect.height > 0.01 }
-        if tool == .spotlight, let liveRect, liveRect.width > 0.01, liveRect.height > 0.01 {
-            spots.append(Markup(kind: .spotlight, rect: liveRect, dimOpacity: spotlightDim, blurRadius: spotlightBlur))
-        }
+        let spots = marks.filter { $0.kind == .spotlight && $0.rect.width > 0.01 && $0.rect.height > 0.01 }
         guard !spots.isEmpty else { return }
         let dim = spots.map(\.dimOpacity).max() ?? 0
         let blur = spots.map(\.blurRadius).max() ?? 0
@@ -1193,13 +1417,20 @@ struct ScreenshotAnnotationView: View {
                     anchor: .center
                 )
             }
-            if selected {
-                context.stroke(Path(rect), with: .color(.white), lineWidth: 1)
-            }
         default:
             break
         }
     }
+}
+
+private enum CropMetrics {
+    /// Slight zoom-out while cropping so edge handles clear the screen chrome (TikTok / Photos).
+    static let viewportScale: CGFloat = 0.88
+    static let minNormalizedSize: CGFloat = 0.08
+    static let dimOpacity: CGFloat = 0.5
+    static let borderWidth: CGFloat = 1.5
+    static let handleArm: CGFloat = 22
+    static let handleThickness: CGFloat = 3.5
 }
 
 private enum SpotlightHandle: CaseIterable {
