@@ -21,6 +21,7 @@ private struct SelectPressState {
 struct ScreenshotAnnotationView: View {
     @EnvironmentObject private var library: LibraryStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.identityDrawerOverlap) private var identityDrawerOverlap
     let entryID: UUID
 
@@ -94,33 +95,35 @@ struct ScreenshotAnnotationView: View {
                     }
                     .onPreferenceChange(TextStageSizeKey.self) { textStageSize = $0 }
                 } else {
-                    ZStack(alignment: .bottom) {
-                        canvas
+                    ZStack {
+                        VStack(spacing: 0) {
+                            canvas
+                            if !showIdentityDrawer {
+                                VStack(spacing: 8) {
+                                    if showSpotlightSettings {
+                                        SpotlightSettingsPanel(
+                                            dimOpacity: Binding(
+                                                get: { spotlightDim },
+                                                set: { spotlightDim = $0; applySpotlightMetrics() }
+                                            ),
+                                            blurRadius: Binding(
+                                                get: { spotlightBlur },
+                                                set: { spotlightBlur = $0; applySpotlightMetrics() }
+                                            ),
+                                            affectsAll: marks.filter { $0.kind == .spotlight }.count > 1
+                                        )
+                                        .padding(.leading, spotlightPanelLeading)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.horizontal, DesignTokens.Spacing.lg)
+                                    }
+                                    annotationTools
+                                }
+                            }
+                        }
                         if let draggedAsset {
                             draggedAssetGhost(draggedAsset)
                                 .position(draggedAsset.location)
                                 .allowsHitTesting(false)
-                        }
-                        if !showIdentityDrawer {
-                            VStack(spacing: 8) {
-                                if showSpotlightSettings {
-                                    SpotlightSettingsPanel(
-                                        dimOpacity: Binding(
-                                            get: { spotlightDim },
-                                            set: { spotlightDim = $0; applySpotlightMetrics() }
-                                        ),
-                                        blurRadius: Binding(
-                                            get: { spotlightBlur },
-                                            set: { spotlightBlur = $0; applySpotlightMetrics() }
-                                        ),
-                                        affectsAll: marks.filter { $0.kind == .spotlight }.count > 1
-                                    )
-                                    .padding(.leading, spotlightPanelLeading)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, DesignTokens.Spacing.lg)
-                                }
-                                annotationTools
-                            }
                         }
                     }
                     .coordinateSpace(name: "annotationStage")
@@ -245,7 +248,8 @@ struct ScreenshotAnnotationView: View {
                         Image(uiImage: image)
                             .resizable()
                             .scaledToFit()
-                            .frame(width: proxy.size.width, height: proxy.size.height)
+                            .frame(width: frame.width, height: frame.height)
+                            .position(x: frame.midX, y: frame.midY)
                     }
                     Canvas { context, _ in
                         drawSpotlightSuppression(in: frame, context: &context)
@@ -1234,12 +1238,23 @@ struct ScreenshotAnnotationView: View {
             grid.move(to: CGPoint(x: rect.minX, y: y))
             grid.addLine(to: CGPoint(x: rect.maxX, y: y))
         }
-        context.stroke(grid, with: .color(.white.opacity(0.35)), lineWidth: 1 / scale)
-        context.stroke(Path(rect), with: .color(.white.opacity(0.9)), lineWidth: CropMetrics.borderWidth / scale)
-        drawCropEdgeHandles(around: rect, context: &context, scale: scale)
+        let border = cropBorderColor
+        context.stroke(grid, with: .color(cropGridColor.opacity(0.35)), lineWidth: 1 / scale)
+        context.stroke(Path(rect), with: .color(border.opacity(0.9)), lineWidth: CropMetrics.borderWidth / scale)
+        drawCropEdgeHandles(around: rect, context: &context, scale: scale, color: border)
     }
 
-    private func drawCropEdgeHandles(around rect: CGRect, context: inout GraphicsContext, scale: CGFloat) {
+    /// Outer border + handles: dark in light mode; white in dark mode.
+    private var cropBorderColor: Color {
+        colorScheme == .dark ? .white : Color(white: 0.12)
+    }
+
+    /// Inner rule-of-thirds lines: white in both schemes so they read on the photo.
+    private var cropGridColor: Color {
+        .white
+    }
+
+    private func drawCropEdgeHandles(around rect: CGRect, context: inout GraphicsContext, scale: CGFloat, color: Color) {
         let arm = min(CropMetrics.handleArm, min(rect.width, rect.height) * 0.22) / scale
         let thickness = CropMetrics.handleThickness / scale
         let half = thickness / 2
@@ -1256,7 +1271,7 @@ struct ScreenshotAnnotationView: View {
         addCorner(&corners, at: CGPoint(x: rect.minX, y: rect.maxY), dx: 1, dy: -1)
         addCorner(&corners, at: CGPoint(x: rect.maxX, y: rect.maxY), dx: -1, dy: -1)
 
-        context.stroke(corners, with: .color(.white), style: StrokeStyle(lineWidth: thickness, lineCap: .square, lineJoin: .miter))
+        context.stroke(corners, with: .color(color), style: StrokeStyle(lineWidth: thickness, lineCap: .square, lineJoin: .miter))
 
         // Mid-edge grips (Apple Photos style).
         let edgeArm = min(arm * 0.85, min(rect.width, rect.height) * 0.2)
@@ -1265,7 +1280,7 @@ struct ScreenshotAnnotationView: View {
         edges.addRect(CGRect(x: rect.midX - edgeArm / 2, y: rect.maxY - half, width: edgeArm, height: thickness))
         edges.addRect(CGRect(x: rect.minX - half, y: rect.midY - edgeArm / 2, width: thickness, height: edgeArm))
         edges.addRect(CGRect(x: rect.maxX - half, y: rect.midY - edgeArm / 2, width: thickness, height: edgeArm))
-        context.fill(edges, with: .color(.white))
+        context.fill(edges, with: .color(color))
     }
 
     /// How far a centered image can move up so the drawer covers empty space instead of the picture.
@@ -1278,14 +1293,27 @@ struct ScreenshotAnnotationView: View {
         return min(covered, topSlack)
     }
 
+    /// Equal gap above and below the image so it clears the nav header and the tool rail the same amount.
+    private static let imageChromeInset = DesignTokens.Spacing.md
+
     private func imageFrame(in size: CGSize) -> CGRect {
         guard let image, image.size.width > 0, image.size.height > 0 else {
             return CGRect(origin: .zero, size: size)
         }
-        let scale = min(size.width / image.size.width, size.height / image.size.height)
+        let inset = Self.imageChromeInset
+        let available = CGSize(
+            width: size.width,
+            height: max(0, size.height - inset * 2)
+        )
+        let scale = min(available.width / image.size.width, available.height / image.size.height)
         let width = image.size.width * scale
         let height = image.size.height * scale
-        return CGRect(x: (size.width - width) / 2, y: (size.height - height) / 2, width: width, height: height)
+        return CGRect(
+            x: (size.width - width) / 2,
+            y: (size.height - height) / 2,
+            width: width,
+            height: height
+        )
     }
 
     private func normalize(_ point: CGPoint, in frame: CGRect) -> CGPoint {

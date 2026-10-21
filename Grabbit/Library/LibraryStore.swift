@@ -39,6 +39,22 @@ nonisolated struct LibraryEntry: Identifiable, Equatable, Sendable {
         return URL(fileURLWithPath: relativePath).deletingPathExtension().lastPathComponent
     }
 
+    /// No project, or still using an auto-generated capture name (never tidied/renamed).
+    var needsTidying: Bool {
+        let noProject = (projectTag?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty
+        return noProject || Self.isDefaultCaptureName(displayName)
+    }
+
+    /// `Grabbit` / `Screenshot` timestamp names from import (optional ` 2` uniqueness suffix).
+    private static func isDefaultCaptureName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        return trimmed.range(
+            of: #"^(Grabbit|Screenshot) \d{4}-\d{2}-\d{2} \d{2}-\d{2}-\d{2}( \d+)?$"#,
+            options: .regularExpression
+        ) != nil
+    }
+
     var fileURL: URL {
         AppGroupInbox.capturesRoot.appendingPathComponent(relativePath)
     }

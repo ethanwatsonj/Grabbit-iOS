@@ -37,7 +37,6 @@ enum LibraryHeaderStyle: String, CaseIterable, Identifiable {
 
 enum TidyMode: String, CaseIterable, Identifiable {
     case manual
-    case dailyQueue
     case autoDrawer
     case perField
 
@@ -46,9 +45,23 @@ enum TidyMode: String, CaseIterable, Identifiable {
     var settingsLabel: String {
         switch self {
         case .manual: return "Manual button"
-        case .dailyQueue: return "Daily queue"
         case .autoDrawer: return "Automatic suggestions"
         case .perField: return "Per field"
+        }
+    }
+}
+
+/// How multi-capture tidy works in the library. Independent of single-capture `TidyMode`.
+enum MultiTidyMode: String, CaseIterable, Identifiable {
+    case bulkSelect
+    case tidySuggestions
+
+    var id: String { rawValue }
+
+    var settingsLabel: String {
+        switch self {
+        case .bulkSelect: return "Bulk select"
+        case .tidySuggestions: return "Tidy Suggestions"
         }
     }
 }
@@ -58,12 +71,21 @@ final class ExperimentSettings: ObservableObject {
     static let shared = ExperimentSettings()
 
     private static let tidyModeKey = "experimentTidyMode"
+    private static let multiTidyModeKey = "experimentMultiTidyMode"
     private static let libraryHeaderStyleKey = "experimentLibraryHeaderStyle"
     private static let libraryLayoutKey = "experimentLibraryLayout"
+    /// Legacy `TidyMode` case before multi tidy was split out.
+    private static let legacyDailyQueueRaw = "dailyQueue"
 
     @Published var tidyMode: TidyMode {
         didSet {
             UserDefaults.standard.set(tidyMode.rawValue, forKey: Self.tidyModeKey)
+        }
+    }
+
+    @Published var multiTidyMode: MultiTidyMode {
+        didSet {
+            UserDefaults.standard.set(multiTidyMode.rawValue, forKey: Self.multiTidyModeKey)
         }
     }
 
@@ -80,11 +102,30 @@ final class ExperimentSettings: ObservableObject {
     }
 
     private init() {
-        let raw = UserDefaults.standard.string(forKey: Self.tidyModeKey)
-        tidyMode = TidyMode(rawValue: raw ?? "") ?? .manual
-        let header = UserDefaults.standard.string(forKey: Self.libraryHeaderStyleKey)
+        let defaults = UserDefaults.standard
+        let tidyRaw = defaults.string(forKey: Self.tidyModeKey)
+        let migratedFromDailyQueue = tidyRaw == Self.legacyDailyQueueRaw
+
+        if migratedFromDailyQueue {
+            tidyMode = .manual
+            defaults.set(TidyMode.manual.rawValue, forKey: Self.tidyModeKey)
+        } else {
+            tidyMode = TidyMode(rawValue: tidyRaw ?? "") ?? .manual
+        }
+
+        if let multiRaw = defaults.string(forKey: Self.multiTidyModeKey),
+           let saved = MultiTidyMode(rawValue: multiRaw) {
+            multiTidyMode = saved
+        } else if migratedFromDailyQueue {
+            multiTidyMode = .tidySuggestions
+            defaults.set(MultiTidyMode.tidySuggestions.rawValue, forKey: Self.multiTidyModeKey)
+        } else {
+            multiTidyMode = .bulkSelect
+        }
+
+        let header = defaults.string(forKey: Self.libraryHeaderStyleKey)
         libraryHeaderStyle = LibraryHeaderStyle(rawValue: header ?? "") ?? .solid
-        let layout = UserDefaults.standard.string(forKey: Self.libraryLayoutKey)
+        let layout = defaults.string(forKey: Self.libraryLayoutKey)
         libraryLayout = LibraryLayout(rawValue: layout ?? "") ?? .grid
     }
 }

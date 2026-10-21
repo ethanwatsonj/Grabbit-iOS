@@ -30,7 +30,7 @@ enum GrabbitToolDragPhase {
 enum GrabbitToolRailChrome {
     /// Compact floating pill (design-system / overlays).
     case floating
-    /// Edge-to-edge bar docked to the bottom of the screen.
+    /// Full-width tool row docked near the bottom of the screen (no pill shell).
     case bottomBar
 }
 
@@ -104,19 +104,10 @@ struct GrabbitToolRail<Trailing: View>: View {
     private var bottomBarChrome: some View {
         toolRow(spacing: 0, expandsTools: true)
             .padding(.horizontal, DesignTokens.Spacing.sm)
-            .padding(.top, Self.inset)
-            .padding(.bottom, Self.inset)
+            .padding(.vertical, Self.inset)
             .frame(maxWidth: .infinity)
-            .background {
-                DesignTokens.Color.surface
-                    .ignoresSafeArea(edges: .bottom)
-                    .overlay(alignment: .top) {
-                        Rectangle()
-                            .fill(DesignTokens.Color.separator)
-                            .frame(height: 1)
-                            .opacity(0.9)
-                    }
-            }
+            .padding(.horizontal, DesignTokens.Spacing.lg)
+            .padding(.bottom, -DesignTokens.Spacing.sm)
     }
 
     @ViewBuilder

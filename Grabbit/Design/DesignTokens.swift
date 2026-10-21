@@ -186,7 +186,7 @@ struct GrabbitButtonFace<Label: View>: View {
             .multilineTextAlignment(.center)
             .padding(.horizontal, DesignTokens.Spacing.lg)
             .frame(maxWidth: fillsWidth ? .infinity : nil)
-            .frame(minHeight: 44)
+            .frame(minHeight: 48)
             .foregroundStyle(prominent ? DesignTokens.Color.textOnPrimary : DesignTokens.Color.textPrimary)
             .background(prominent ? DesignTokens.Color.primary : DesignTokens.Color.surface, in: shape)
             .overlay {

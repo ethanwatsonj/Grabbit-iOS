@@ -1,0 +1,26 @@
+{
+  "images": [
+    {
+      "filename": "RabbitSit-16.png",
+      "idiom": "universal",
+      "scale": "1x"
+    },
+    {
+      "filename": "RabbitSit-32.png",
+      "idiom": "universal",
+      "scale": "2x"
+    },
+    {
+      "filename": "RabbitSit.png",
+      "idiom": "universal",
+      "scale": "3x"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  },
+  "properties": {
+    "template-rendering-intent": "template"
+  }
+}

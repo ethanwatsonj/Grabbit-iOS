@@ -39,22 +39,46 @@ struct AnnotationIdentityTitle: View {
 struct CaptureIdentityDrawer: View {
     @EnvironmentObject private var library: LibraryStore
     @EnvironmentObject private var experiments: ExperimentSettings
+    @EnvironmentObject private var projectPicker: ProjectPickerPresenter
     let entryID: UUID
     var onClose: () -> Void
 
-    @State private var project = ""
-    @State private var name = ""
+    @State private var project: String
+    @State private var name: String
     @State private var presentedMode: TidyMode?
     @State private var didStartTidy = false
     @State private var organizePhase: OrganizeInlinePhase = .idle
-    @State private var suggestedProject = ""
-    @State private var suggestedName = ""
-    @State private var suggestedConfidence = 0.0
-    @State private var suggestedFingerprint = ""
+    @State private var suggestedProject: String
+    @State private var suggestedName: String
+    @State private var suggestedConfidence: Double
+    @State private var suggestedFingerprint: String
     @State private var organizeTask: Task<Void, Never>?
     @FocusState private var nameFocused: Bool
     @FocusState private var suggestionNameFocused: Bool
     @ObservedObject private var fieldSuggestions = PerFieldSuggestionStore.shared
+
+    init(entryID: UUID, onClose: @escaping () -> Void) {
+        self.entryID = entryID
+        self.onClose = onClose
+        // Seed identity + warmed suggestions before the first layout so the
+        // suggest bar participates in the drawer slide instead of inserting
+        // at its final position after `onAppear`.
+        let entry = LibraryStore.shared.entry(id: entryID)
+        _project = State(initialValue: entry?.projectTag?.name ?? "")
+        _name = State(initialValue: entry?.displayName ?? "")
+        let outcome = PerFieldSuggestionStore.shared.outcome
+        if let outcome, outcome.entryID == entryID {
+            _suggestedProject = State(initialValue: outcome.project)
+            _suggestedName = State(initialValue: outcome.name)
+            _suggestedConfidence = State(initialValue: outcome.confidence)
+            _suggestedFingerprint = State(initialValue: outcome.fingerprint)
+        } else {
+            _suggestedProject = State(initialValue: "")
+            _suggestedName = State(initialValue: "")
+            _suggestedConfidence = State(initialValue: 0)
+            _suggestedFingerprint = State(initialValue: "")
+        }
+    }
 
     private var canSave: Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -86,6 +110,10 @@ struct CaptureIdentityDrawer: View {
         usesLockedSuggestion && (organizePhase == .loading || showsSuggestion)
     }
 
+    private var showsPerFieldLoader: Bool {
+        mode == .perField && fieldSuggestions.isPreparing(entryID)
+    }
+
     private var perFieldProjectSuggestion: String? {
         guard mode == .perField else { return nil }
         let trimmed = suggestedProject.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -104,20 +132,22 @@ struct CaptureIdentityDrawer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.Spacing.lg) {
-            ZStack {
+            HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
                 Text("Edit details")
                     .font(DesignTokens.Typography.title)
                     .foregroundStyle(DesignTokens.Color.textPrimary)
                     .lineLimit(1)
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                HStack(alignment: .center, spacing: DesignTokens.Spacing.sm) {
-                    drawerCloseButton
-                    Spacer(minLength: DesignTokens.Spacing.sm)
-                    if showsManualTidyButton {
-                        manualTidyButton
-                    }
+                if showsManualTidyButton {
+                    manualTidyButton
+                } else if showsPerFieldLoader {
+                    RabbitHopLoader(size: .button)
+                        .foregroundStyle(DesignTokens.Color.textPrimary)
+                        .accessibilityLabel("Tidying")
                 }
+
+                drawerCloseButton
             }
 
             if locksExistingFields {
@@ -129,7 +159,7 @@ struct CaptureIdentityDrawer: View {
                     suggestedProject: perFieldProjectSuggestion,
                     customMenu: mode == .perField,
                     suggestionPending: fieldSuggestions.isPreparing(entryID),
-                    collapseWhen: nameFocused
+                    onRequestPicker: mode == .perField ? { presentProjectPicker() } : nil
                 ) {
                     nameFocused = true
                 }
@@ -319,8 +349,6 @@ struct CaptureIdentityDrawer: View {
             beginFieldSuggest()
         case .manual:
             nameFocused = false
-        case .dailyQueue:
-            nameFocused = true
         }
     }
 
@@ -361,10 +389,12 @@ struct CaptureIdentityDrawer: View {
 
     private func applyFieldOutcome(_ outcome: PerFieldSuggestionStore.Outcome?) {
         guard mode == .perField, let outcome, outcome.entryID == entryID else { return }
-        suggestedName = outcome.name
-        suggestedProject = outcome.project
-        suggestedConfidence = outcome.confidence
-        suggestedFingerprint = outcome.fingerprint
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+            suggestedName = outcome.name
+            suggestedProject = outcome.project
+            suggestedConfidence = outcome.confidence
+            suggestedFingerprint = outcome.fingerprint
+        }
     }
 
     /// Applies a preloaded automatic suggestion. Returns true when this entry's result was consumed.
@@ -469,6 +499,15 @@ struct CaptureIdentityDrawer: View {
         }
     }
 
+    private func presentProjectPicker() {
+        projectPicker.present(
+            current: project,
+            options: library.projectNames,
+            suggested: perFieldProjectSuggestion,
+            pending: fieldSuggestions.isPreparing(entryID)
+        ) { project = $0 }
+    }
+
     private func save() {
         let cleanedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanedName.isEmpty, let entry = library.entry(id: entryID) else { return }
@@ -488,17 +527,57 @@ struct CaptureIdentityDrawer: View {
 
 }
 
-struct CaptureProjectField: View {
-    @Binding var project: String
+/// Host-owned presentation for the temp project picker drawer.
+@MainActor
+final class ProjectPickerPresenter: ObservableObject {
+    @Published var isPresented = false
+    @Published private(set) var currentProject = ""
+    private(set) var options: [String] = []
+    private(set) var suggestedProject: String?
+    private(set) var suggestionPending = false
+    private var onSelect: ((String) -> Void)?
+
+    func present(
+        current: String,
+        options: [String],
+        suggested: String?,
+        pending: Bool,
+        onSelect: @escaping (String) -> Void
+    ) {
+        currentProject = current
+        self.options = options
+        suggestedProject = suggested
+        suggestionPending = pending
+        self.onSelect = onSelect
+        isPresented = true
+    }
+
+    func choose(_ value: String) {
+        onSelect?(value)
+        dismiss()
+    }
+
+    func dismiss() {
+        isPresented = false
+        onSelect = nil
+    }
+}
+
+/// Discord-style temp bottom drawer for choosing a project (single-select).
+struct ProjectPickerDrawer: View {
+    var currentProject: String
     var options: [String]
     var suggestedProject: String? = nil
-    var customMenu = false
     var suggestionPending = false
-    var collapseWhen = false
-    var onSubmit: () -> Void = {}
+    var onChoose: (String) -> Void
+    var onDismiss: () -> Void
 
-    @State private var menuExpanded = false
-    @State private var menuContentHeight: CGFloat = 0
+    @State private var query = ""
+    @State private var dragOffset: CGFloat = 0
+    @FocusState private var searchFocused: Bool
+
+    private static let heightFraction: CGFloat = 0.62
+    private static let searchThreshold = 8
 
     private var sortedOptions: [String] {
         options.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
@@ -510,213 +589,170 @@ struct CaptureProjectField: View {
         return trimmed
     }
 
-    private var regularOptions: [String] {
-        guard let suggestedLabel else { return sortedOptions }
-        return sortedOptions.filter { $0.caseInsensitiveCompare(suggestedLabel) != .orderedSame }
+    private var trimmedQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var showsSearch: Bool {
+        options.count >= Self.searchThreshold
     }
 
     private var showsSuggestedSlot: Bool {
-        suggestedLabel != nil || suggestionPending
+        guard suggestedLabel != nil || suggestionPending else { return false }
+        guard !trimmedQuery.isEmpty else { return true }
+        guard let suggestedLabel else { return false }
+        return suggestedLabel.localizedCaseInsensitiveContains(trimmedQuery)
     }
 
-    private var displayedMenuHeight: CGFloat {
-        min(max(menuContentHeight, 0), 280)
+    private var regularOptions: [String] {
+        let base: [String]
+        if let suggestedLabel {
+            base = sortedOptions.filter { $0.caseInsensitiveCompare(suggestedLabel) != .orderedSame }
+        } else {
+            base = sortedOptions
+        }
+        guard !trimmedQuery.isEmpty else { return base }
+        return base.filter { $0.localizedCaseInsensitiveContains(trimmedQuery) }
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            Image(systemName: "folder.fill")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(DesignTokens.Color.textSecondary)
-                .padding(.leading, DesignTokens.Spacing.md)
-                .accessibilityHidden(true)
+        GeometryReader { geo in
+            let drawerHeight = geo.size.height * Self.heightFraction
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(spacing: 0) {
+                    handle
+                    header
+                }
+                .contentShape(Rectangle())
+                .gesture(dismissDrag)
 
-            TextField("No project", text: $project)
+                if showsSearch {
+                    searchField
+                        .padding(.horizontal, DesignTokens.Spacing.lg)
+                        .padding(.bottom, DesignTokens.Spacing.md)
+                }
+                ScrollView {
+                    listRows
+                        .padding(.horizontal, DesignTokens.Spacing.lg)
+                        .padding(.bottom, DesignTokens.Spacing.lg)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            }
+            .padding(.top, DesignTokens.Spacing.sm)
+            .frame(width: geo.size.width, height: drawerHeight, alignment: .top)
+            .background {
+                UnevenRoundedRectangle(
+                    topLeadingRadius: DesignTokens.Spacing.xl,
+                    bottomLeadingRadius: 0,
+                    bottomTrailingRadius: 0,
+                    topTrailingRadius: DesignTokens.Spacing.xl,
+                    style: .continuous
+                )
+                .fill(DesignTokens.Color.surface)
+                .ignoresSafeArea(edges: .bottom)
+            }
+            .offset(y: dragOffset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        }
+    }
+
+    private var handle: some View {
+        Capsule()
+            .fill(DesignTokens.Color.separator)
+            .frame(width: 36, height: 5)
+            .frame(maxWidth: .infinity)
+            .padding(.bottom, DesignTokens.Spacing.sm)
+            .accessibilityHidden(true)
+    }
+
+    private var header: some View {
+        Text("Choose project")
+            .font(DesignTokens.Typography.title)
+            .foregroundStyle(DesignTokens.Color.textPrimary)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, DesignTokens.Spacing.lg)
+            .padding(.bottom, DesignTokens.Spacing.md)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: DesignTokens.Spacing.sm) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(DesignTokens.Color.textSecondary)
+                .accessibilityHidden(true)
+            TextField("Search projects", text: $query)
                 .font(DesignTokens.Typography.body)
                 .foregroundStyle(DesignTokens.Color.textPrimary)
-                .textInputAutocapitalization(.words)
+                .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-                .submitLabel(.next)
-                .onSubmit {
-                    menuExpanded = false
-                    onSubmit()
-                }
-                .padding(.leading, DesignTokens.Spacing.sm)
-                .padding(.trailing, DesignTokens.Spacing.xs)
-                .accessibilityLabel("Project")
-
-            if suggestionPending {
-                RabbitHopLoader(size: .compact)
-                    .foregroundStyle(DesignTokens.Color.textSecondary)
-                    .padding(.trailing, DesignTokens.Spacing.xs)
-                    .accessibilityLabel("Suggesting a project")
-            }
-
-            Rectangle()
-                .fill(DesignTokens.Color.separator)
-                .frame(width: 1, height: 22)
-                .accessibilityHidden(true)
-
-            if customMenu {
-                Button {
-                    UIApplication.shared.sendAction(
-                        #selector(UIResponder.resignFirstResponder),
-                        to: nil,
-                        from: nil,
-                        for: nil
-                    )
-                    menuExpanded.toggle()
-                } label: {
-                    Image(systemName: menuExpanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(DesignTokens.Color.textSecondary)
-                        .frame(width: 40, height: 48)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Choose project")
-                .accessibilityValue(menuExpanded ? "Expanded" : "Collapsed")
-            } else {
-                systemMenu
-            }
+                .focused($searchFocused)
+                .submitLabel(.done)
         }
+        .padding(.horizontal, DesignTokens.Spacing.md)
         .captureFieldChrome()
-        .background {
-            if customMenu {
-                // Measure while closed so the first open already sits above the field.
-                GeometryReader { proxy in
-                    customProjectMenuRows
-                        .frame(width: proxy.size.width)
-                        .background {
-                            GeometryReader { inner in
-                                Color.clear.preference(
-                                    key: ProjectMenuContentHeightKey.self,
-                                    value: inner.size.height
-                                )
-                            }
-                        }
-                        .hidden()
-                }
-            }
-        }
-        .onPreferenceChange(ProjectMenuContentHeightKey.self) { menuContentHeight = $0 }
-        // Float above the field — don't grow the drawer.
-        .overlay(alignment: .top) {
-            if customMenu, menuExpanded, displayedMenuHeight > 0 {
-                customProjectMenu
-                    .offset(y: -(displayedMenuHeight + DesignTokens.Spacing.xs))
-            }
-        }
-        .zIndex(menuExpanded ? 1 : 0)
-        .onChange(of: collapseWhen) { _, focused in
-            if focused { menuExpanded = false }
-        }
+        .accessibilityLabel("Search projects")
     }
 
-    private var systemMenu: some View {
-        Menu {
-            if let suggestedLabel {
-                Button {
-                    project = suggestedLabel
-                } label: {
-                    Text("Suggested")
-                    Text(suggestedLabel)
-                }
-                Divider()
-            }
-            Button("No project") { project = "" }
-            if !regularOptions.isEmpty {
-                Divider()
-            }
-            ForEach(regularOptions, id: \.self) { option in
-                Button(option) { project = option }
-            }
-        } label: {
-            Image(systemName: "chevron.down")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(DesignTokens.Color.textSecondary)
-                .frame(width: 40, height: 48)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Choose project")
-    }
-
-    private var customProjectMenu: some View {
-        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
-        return Group {
-            if menuContentHeight > 280 {
-                ScrollView { customProjectMenuRows }
-                    .scrollBounceBehavior(.basedOnSize)
-                    .frame(height: 280)
-            } else {
-                customProjectMenuRows
-            }
-        }
-        .background(DesignTokens.Color.surface, in: shape)
-        .overlay {
-            shape.strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(0.08), radius: 12, y: -6)
-    }
-
-    private var customProjectMenuRows: some View {
+    private var listRows: some View {
         VStack(spacing: 0) {
             if showsSuggestedSlot {
                 if let suggestedLabel {
-                    projectMenuRow(title: suggestedLabel, caption: "Suggested", selected: matches(suggestedLabel)) {
-                        choose(suggestedLabel)
+                    projectPickerRow(
+                        title: suggestedLabel,
+                        caption: "Suggested",
+                        selected: matches(suggestedLabel)
+                    ) {
+                        onChoose(suggestedLabel)
                     }
                 } else {
-                    HStack(spacing: DesignTokens.Spacing.sm) {
-                        CursorStyleShimmerText(
-                            text: "Suggesting",
-                            font: DesignTokens.Typography.body,
-                            lineLimit: 1,
-                            truncationMode: .tail,
-                            voiceOverLabel: "Suggesting a project"
-                        )
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        RabbitHopLoader(size: .compact)
-                            .foregroundStyle(DesignTokens.Color.textSecondary)
-                            .accessibilityHidden(true)
-                    }
+                    CursorStyleShimmerText(
+                        text: "Suggesting",
+                        font: DesignTokens.Typography.body,
+                        lineLimit: 1,
+                        truncationMode: .tail,
+                        voiceOverLabel: "Suggesting a project"
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, DesignTokens.Spacing.md)
                     .padding(.vertical, 12)
-                    .accessibilityElement(children: .combine)
                     .accessibilityLabel("Suggesting a project")
                 }
-                menuDivider
+                rowDivider
             }
 
             ForEach(regularOptions, id: \.self) { option in
-                projectMenuRow(title: option, selected: matches(option)) {
-                    choose(option)
+                projectPickerRow(title: option, selected: matches(option)) {
+                    onChoose(option)
                 }
             }
 
             if showsSuggestedSlot || !regularOptions.isEmpty {
-                menuDivider
+                rowDivider
             }
 
-            projectMenuRow(
-                title: "No project",
-                selected: project.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                prominent: false
-            ) {
-                choose("")
+            if trimmedQuery.isEmpty || "No project".localizedCaseInsensitiveContains(trimmedQuery) {
+                projectPickerRow(
+                    title: "No project",
+                    selected: currentProject.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    prominent: false
+                ) {
+                    onChoose("")
+                }
             }
         }
     }
 
-    private var menuDivider: some View {
+    private var rowDivider: some View {
         Rectangle()
             .fill(DesignTokens.Color.separator)
             .frame(height: 1)
             .accessibilityHidden(true)
     }
 
-    private func projectMenuRow(
+    private func projectPickerRow(
         title: String,
         caption: String? = nil,
         selected: Bool,
@@ -749,7 +785,6 @@ struct CaptureProjectField: View {
     }
 
     private func projectRadioIndicator(selected: Bool) -> some View {
-        // Matches SettingsView.radioIndicator — darker blue so the ring reads on light surfaces.
         let selectedColor = Color(hex: DesignTokens.Palette.blue[3])
         return ZStack {
             Circle()
@@ -770,12 +805,152 @@ struct CaptureProjectField: View {
     }
 
     private func matches(_ option: String) -> Bool {
-        project.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(option) == .orderedSame
+        currentProject.trimmingCharacters(in: .whitespacesAndNewlines)
+            .caseInsensitiveCompare(option) == .orderedSame
     }
 
-    private func choose(_ value: String) {
-        project = value
-        menuExpanded = false
+    private var dismissDrag: some Gesture {
+        DragGesture(minimumDistance: 12)
+            .onChanged { value in
+                dragOffset = max(0, value.translation.height)
+            }
+            .onEnded { value in
+                if value.translation.height > 120 || value.predictedEndTranslation.height > 220 {
+                    onDismiss()
+                } else {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.9)) {
+                        dragOffset = 0
+                    }
+                }
+            }
+    }
+}
+
+struct CaptureProjectField: View {
+    @Binding var project: String
+    var options: [String]
+    var suggestedProject: String? = nil
+    var customMenu = false
+    var suggestionPending = false
+    /// When `customMenu` is true, chevron asks the host to present `ProjectPickerDrawer`.
+    var onRequestPicker: (() -> Void)? = nil
+    var onSubmit: () -> Void = {}
+
+    private var sortedOptions: [String] {
+        options.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    }
+
+    private var suggestedLabel: String? {
+        let trimmed = suggestedProject?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { return nil }
+        return trimmed
+    }
+
+    private var regularOptions: [String] {
+        guard let suggestedLabel else { return sortedOptions }
+        return sortedOptions.filter { $0.caseInsensitiveCompare(suggestedLabel) != .orderedSame }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Image(systemName: "folder.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(DesignTokens.Color.textSecondary)
+                .padding(.leading, DesignTokens.Spacing.md)
+                .accessibilityHidden(true)
+
+            ZStack(alignment: .leading) {
+                TextField(
+                    "",
+                    text: $project,
+                    prompt: Text(suggestionPending ? "" : "No project")
+                        .foregroundStyle(DesignTokens.Color.textSecondary)
+                )
+                .font(DesignTokens.Typography.body)
+                .foregroundStyle(suggestionPending ? .clear : DesignTokens.Color.textPrimary)
+                .textInputAutocapitalization(.words)
+                .autocorrectionDisabled()
+                .submitLabel(.next)
+                .onSubmit(onSubmit)
+                .accessibilityLabel(suggestionPending ? "Project, tidying" : "Project")
+
+                if suggestionPending {
+                    CursorStyleShimmerText(
+                        text: project.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? "No project"
+                            : project,
+                        font: DesignTokens.Typography.body,
+                        idleColor: project.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            ? DesignTokens.Color.textSecondary
+                            : DesignTokens.Color.textPrimary,
+                        lineLimit: 1,
+                        truncationMode: .tail,
+                        voiceOverLabel: "Project, tidying"
+                    )
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                }
+            }
+            .padding(.leading, DesignTokens.Spacing.sm)
+            .padding(.trailing, DesignTokens.Spacing.xs)
+
+            Rectangle()
+                .fill(DesignTokens.Color.separator)
+                .frame(width: 1, height: 22)
+                .accessibilityHidden(true)
+
+            if customMenu {
+                Button {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder),
+                        to: nil,
+                        from: nil,
+                        for: nil
+                    )
+                    onRequestPicker?()
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(DesignTokens.Color.textSecondary)
+                        .frame(width: 40, height: 48)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Choose project")
+            } else {
+                systemMenu
+            }
+        }
+        .captureFieldChrome()
+    }
+
+    private var systemMenu: some View {
+        Menu {
+            if let suggestedLabel {
+                Button {
+                    project = suggestedLabel
+                } label: {
+                    Text("Suggested")
+                    Text(suggestedLabel)
+                }
+                Divider()
+            }
+            Button("No project") { project = "" }
+            if !regularOptions.isEmpty {
+                Divider()
+            }
+            ForEach(regularOptions, id: \.self) { option in
+                Button(option) { project = option }
+            }
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(DesignTokens.Color.textSecondary)
+                .frame(width: 40, height: 48)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Choose project")
     }
 }
 
@@ -784,6 +959,8 @@ struct CaptureFileNameField: View {
     var focus: FocusState<Bool>.Binding
     var suggestion: String? = nil
     var suggestionPending = false
+    /// When pending, overrides the shimmer label (defaults to current name or “Name”).
+    var pendingLabel: String? = nil
     var onSubmit: () -> Void = {}
 
     private var completion: String? {
@@ -793,35 +970,50 @@ struct CaptureFileNameField: View {
         return trimmed
     }
 
-    private var showsSuggestion: Bool {
-        suggestionPending || completion != nil
+    private var pendingDisplayText: String {
+        if let pendingLabel, !pendingLabel.isEmpty { return pendingLabel }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Name" : trimmed
     }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
-            TextField("Name", text: $name)
+            ZStack(alignment: .leading) {
+                TextField(
+                    "",
+                    text: $name,
+                    prompt: Text(suggestionPending ? "" : "Name")
+                        .foregroundStyle(DesignTokens.Color.textSecondary)
+                )
                 .font(DesignTokens.Typography.body)
-                .foregroundStyle(DesignTokens.Color.textPrimary)
+                .foregroundStyle(suggestionPending ? .clear : DesignTokens.Color.textPrimary)
                 .textInputAutocapitalization(.words)
                 .autocorrectionDisabled()
                 .focused(focus)
                 .submitLabel(.done)
                 .onSubmit(onSubmit)
-                .accessibilityLabel("File name")
-                .padding(.horizontal, DesignTokens.Spacing.md)
-                .frame(height: 48)
-
-            if showsSuggestion {
-                Rectangle()
-                    .fill(DesignTokens.Color.separator)
-                    .frame(height: 1)
+                .accessibilityLabel(suggestionPending ? "File name, tidying" : "File name")
 
                 if suggestionPending {
-                    nameSuggestionPendingInline
-                } else if let completion {
-                    nameSuggestionInline(completion)
+                    CursorStyleShimmerText(
+                        text: pendingDisplayText,
+                        font: DesignTokens.Typography.body,
+                        idleColor: DesignTokens.Color.textSecondary,
+                        lineLimit: 1,
+                        truncationMode: .tail,
+                        voiceOverLabel: pendingLabel ?? "File name, tidying"
+                    )
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
+            }
+            .padding(.horizontal, DesignTokens.Spacing.md)
+            .frame(height: 48)
+
+            if let completion {
+                nameSuggestionRow(completion)
+                    .transition(Self.suggestionRowTransition)
             }
         }
         .frame(maxWidth: .infinity)
@@ -829,12 +1021,36 @@ struct CaptureFileNameField: View {
         .overlay {
             shape.strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
         }
+        .clipped()
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: completion)
+    }
+
+    /// Unfurls from the name field; accepting slides the suggestion back up into it
+    /// (not a bottom-clip collapse that reads as the existing text sliding down).
+    private static var suggestionRowTransition: AnyTransition {
+        .asymmetric(
+            insertion: .opacity
+                .combined(with: .offset(y: -10))
+                .combined(with: .scale(scale: 0.97, anchor: .top)),
+            removal: .opacity.combined(with: .offset(y: -36))
+        )
     }
 
     /// B-style copy nested inside the name field chrome (Medal Game row layout).
+    private func nameSuggestionRow(_ completion: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Rectangle()
+                .fill(DesignTokens.Color.separator)
+                .frame(height: 1)
+            nameSuggestionInline(completion)
+        }
+    }
+
     private func nameSuggestionInline(_ completion: String) -> some View {
         Button {
-            name = completion
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                name = completion
+            }
         } label: {
             HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Spacing.sm) {
                 Text("Suggested")
@@ -865,28 +1081,6 @@ struct CaptureFileNameField: View {
         .accessibilityLabel("Use suggested name \(completion)")
     }
 
-    private var nameSuggestionPendingInline: some View {
-        HStack(spacing: DesignTokens.Spacing.sm) {
-            Text("Suggested")
-                .font(DesignTokens.Typography.caption)
-                .foregroundStyle(DesignTokens.Color.textSecondary)
-            CursorStyleShimmerText(
-                text: "Suggesting",
-                font: DesignTokens.Typography.body,
-                lineLimit: 1,
-                truncationMode: .tail,
-                voiceOverLabel: "Suggesting a name"
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
-            RabbitHopLoader(size: .compact)
-                .foregroundStyle(DesignTokens.Color.textSecondary)
-                .accessibilityHidden(true)
-        }
-        .padding(.horizontal, DesignTokens.Spacing.md)
-        .padding(.vertical, DesignTokens.Spacing.sm)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Suggesting a name")
-    }
 }
 
 private struct SuggestionPressButtonStyle: ButtonStyle {
@@ -994,13 +1188,6 @@ extension View {
     }
 }
 
-private struct ProjectMenuContentHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 private enum OrganizeInlinePhase: Equatable {
     case idle
     case loading
@@ -1020,6 +1207,7 @@ private struct CaptureIdentityDrawerModifier: ViewModifier {
     @Binding var isPresented: Bool
     let entryID: UUID
     @State private var drawerHeight: CGFloat = 0
+    @StateObject private var projectPicker = ProjectPickerPresenter()
 
     func body(content: Content) -> some View {
         ZStack(alignment: .bottom) {
@@ -1030,14 +1218,22 @@ private struct CaptureIdentityDrawerModifier: ViewModifier {
                 Color.black.opacity(0.2)
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
-                    .onTapGesture { isPresented = false }
+                    .onTapGesture {
+                        if projectPicker.isPresented {
+                            projectPicker.dismiss()
+                        } else {
+                            isPresented = false
+                        }
+                    }
                     .accessibilityHidden(true)
                     .transition(.opacity)
             }
             if isPresented {
                 CaptureIdentityDrawer(entryID: entryID) {
+                    projectPicker.dismiss()
                     isPresented = false
                 }
+                .environmentObject(projectPicker)
                 .background {
                     GeometryReader { proxy in
                         Color.clear.preference(key: IdentityDrawerHeightKey.self, value: proxy.size.height)
@@ -1045,9 +1241,30 @@ private struct CaptureIdentityDrawerModifier: ViewModifier {
                 }
                 .transition(.move(edge: .bottom))
             }
+            if projectPicker.isPresented {
+                Color.black.opacity(0.25)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { projectPicker.dismiss() }
+                    .accessibilityHidden(true)
+                    .transition(.opacity)
+                ProjectPickerDrawer(
+                    currentProject: projectPicker.currentProject,
+                    options: projectPicker.options,
+                    suggestedProject: projectPicker.suggestedProject,
+                    suggestionPending: projectPicker.suggestionPending,
+                    onChoose: { projectPicker.choose($0) },
+                    onDismiss: { projectPicker.dismiss() }
+                )
+                .transition(.move(edge: .bottom))
+            }
         }
         .onPreferenceChange(IdentityDrawerHeightKey.self) { drawerHeight = $0 }
+        .onChange(of: isPresented) { _, open in
+            if !open { projectPicker.dismiss() }
+        }
         .animation(.spring(response: 0.34, dampingFraction: 0.9), value: isPresented)
+        .animation(.spring(response: 0.34, dampingFraction: 0.9), value: projectPicker.isPresented)
     }
 }
 

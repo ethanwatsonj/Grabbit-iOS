@@ -27,25 +27,31 @@ struct GrabbitAddButtonStyle: ButtonStyle {
 
 private struct GrabbitAddButtonChrome: ViewModifier {
     var glass: Bool
-
-    /// Fixed dark ink on the sky primary fill — never flips to white in dark mode.
-    private static let iconColor = Color(hex: DesignTokens.Palette.neutral[9])
+    @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         let symbol = content
-            .font(.system(size: 24, weight: .semibold))
-            .foregroundStyle(Self.iconColor)
-            .frame(width: 64, height: 64)
+            .font(.system(size: 20, weight: .semibold))
+            .frame(width: 48, height: 48)
+            .contentShape(Circle())
         if glass {
+            // White glass stays light over dark photos; regular glass alone samples the backdrop.
             symbol
-                .glassEffect(.regular.tint(DesignTokens.Color.primary).interactive(), in: Circle())
+                .foregroundStyle(DesignTokens.Color.textPrimary(.light))
+                .glassEffect(.regular.tint(.white).interactive(), in: Circle())
                 .glassEffectTransition(.identity)
+                .contentShape(Circle())
+                .environment(\.colorScheme, .light)
         } else {
             symbol
+                .foregroundStyle(DesignTokens.Color.textPrimary)
                 .background {
-                    Circle().fill(DesignTokens.Color.primary)
+                    Circle().fill(DesignTokens.Color.surface)
                 }
-                .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
+                .overlay {
+                    Circle().strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
+                }
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.12 : 0.08), radius: 6, y: 4)
         }
     }
 }

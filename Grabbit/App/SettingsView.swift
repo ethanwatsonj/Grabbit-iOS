@@ -199,6 +199,14 @@ struct SettingsView: View {
                 }
             }
             sectionFooter("Suggestions are still reviewed before anything is saved.")
+
+            sectionHeader("Multi tidy")
+            ForEach(MultiTidyMode.allCases) { mode in
+                optionRow(label: mode.settingsLabel, selected: experiments.multiTidyMode == mode) {
+                    experiments.multiTidyMode = mode
+                }
+            }
+            sectionFooter("Bulk select tidies from Select. Tidy Suggestions shows a queue of captures that still need tidying.")
         }
     }
 

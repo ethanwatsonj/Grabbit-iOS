@@ -67,6 +67,7 @@ private struct LibraryScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showNewProject = false
     @State private var newProjectText = ""
+    @State private var showAddMenu = false
     @State private var showMediaPicker = false
     @State private var mediaItems: [PhotosPickerItem] = []
     @State private var bottomSafeInset: CGFloat = 0
@@ -503,8 +504,8 @@ private struct LibraryScreen: View {
     /// Extra scroll padding so the last row can clear the floating Tidy chip or daily-queue chip.
     /// The scroll view already draws through the home indicator, and both chips cover that inset.
     private var libraryBottomContentInset: CGFloat {
-        if isSelecting, !selectedIDs.isEmpty { return 72 + bottomSafeInset }
-        if showsDailyQueueButton { return 72 + bottomSafeInset }
+        if isSelecting, !selectedIDs.isEmpty { return 88 + bottomSafeInset }
+        if showsDailyQueueButton { return 80 + bottomSafeInset }
         return 0
     }
 
@@ -540,34 +541,48 @@ private struct LibraryScreen: View {
             isSelecting = false
             selectedIDs.removeAll()
         } else {
+            showAddMenu = false
             isSelecting = true
         }
     }
 
     private var libraryWithOverlays: some View {
         libraryChrome
+            // Root stays mounted under a pushed project. Only the top screen may own
+            // the FAB / drawers — otherwise the buried root steals Add media (system
+            // sheet) while New project draws underneath and never appears.
+            .overlay {
+                if isActiveLibraryScreen, showAddMenu {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { dismissAddMenu() }
+                        .accessibilityHidden(true)
+                }
+            }
             .overlay(alignment: .bottomTrailing) {
-                if !isSelecting {
+                if isActiveLibraryScreen, !isSelecting {
                     addButton
-                        .padding(.trailing, DesignTokens.Spacing.lg)
-                        .padding(.bottom, DesignTokens.Spacing.lg)
+                        .padding(.trailing, DesignTokens.Spacing.xl)
+                        .padding(.bottom, DesignTokens.Spacing.xl)
                         .offset(y: bottomSafeInset)
                         .transition(.scale.combined(with: .opacity))
                 }
             }
             .overlay(alignment: .bottom) {
-                if showsDailyQueueButton {
+                if isActiveLibraryScreen, showsDailyQueueButton {
                     dailyQueueButton
-                        .padding(.bottom, DesignTokens.Spacing.lg)
+                        .padding(.horizontal, DesignTokens.Spacing.xl)
+                        .padding(.bottom, DesignTokens.Spacing.xl)
                         .offset(y: bottomSafeInset)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .overlay(alignment: .bottom) {
-                if isSelecting, !selectedIDs.isEmpty {
+                if isActiveLibraryScreen, isSelecting, !selectedIDs.isEmpty {
                     selectionActions
-                        .padding(.horizontal, DesignTokens.Spacing.lg)
-                        .padding(.bottom, DesignTokens.Spacing.lg)
+                        .padding(.horizontal, DesignTokens.Spacing.xl)
+                        .padding(.bottom, DesignTokens.Spacing.xxl)
                         .offset(y: bottomSafeInset)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
@@ -576,7 +591,7 @@ private struct LibraryScreen: View {
             .animation(.spring(response: 0.32, dampingFraction: 0.86), value: showsDailyQueueButton)
             .animation(.spring(response: 0.32, dampingFraction: 0.86), value: selectedIDs.isEmpty)
             .photosPicker(
-                isPresented: $showMediaPicker,
+                isPresented: activeMediaPicker,
                 selection: $mediaItems,
                 matching: .any(of: [.images, .videos])
             )
@@ -589,11 +604,26 @@ private struct LibraryScreen: View {
             .overlay { newProjectScrim }
             .overlay(alignment: .bottom) { newProjectDrawer }
             .animation(.spring(response: 0.34, dampingFraction: 0.9), value: showNewProject)
+            .onChange(of: isActiveLibraryScreen) { _, active in
+                guard !active else { return }
+                showAddMenu = false
+                showNewProject = false
+                showMediaPicker = false
+                showDailyQueue = false
+            }
+    }
+
+    /// Photos picker must not present from a buried root under a pushed project.
+    private var activeMediaPicker: Binding<Bool> {
+        Binding(
+            get: { isActiveLibraryScreen && showMediaPicker },
+            set: { showMediaPicker = $0 }
+        )
     }
 
     @ViewBuilder
     private var newProjectScrim: some View {
-        if showNewProject {
+        if isActiveLibraryScreen, showNewProject {
             Color.black.opacity(0.32)
                 .ignoresSafeArea()
                 .onTapGesture(perform: dismissNewProject)
@@ -603,7 +633,7 @@ private struct LibraryScreen: View {
 
     @ViewBuilder
     private var newProjectDrawer: some View {
-        if showNewProject {
+        if isActiveLibraryScreen, showNewProject {
             NewProjectDrawer(
                 name: $newProjectText,
                 onCancel: dismissNewProject,
@@ -659,9 +689,15 @@ private struct LibraryScreen: View {
             } message: {
                 Text(deleteProjectDialogMessage)
             }
-            .onChange(of: experiments.tidyMode) { _, mode in
-                if mode != .dailyQueue { showDailyQueue = false }
+            .onChange(of: experiments.multiTidyMode) { _, mode in
+                if mode != .tidySuggestions { showDailyQueue = false }
+                syncNeedsTidyingScope()
             }
+            .onAppear(perform: syncNeedsTidyingScope)
+            .onChange(of: openedProjectID) { _, _ in syncNeedsTidyingScope() }
+            .onChange(of: projectFilter) { _, _ in syncNeedsTidyingScope() }
+            .onChange(of: projectPath) { _, _ in syncNeedsTidyingScope() }
+            .onChange(of: experiments.libraryLayout) { _, _ in syncNeedsTidyingScope() }
     }
 
     private var deleteProjectDialogTitle: String {
@@ -678,71 +714,90 @@ private struct LibraryScreen: View {
         return "This project has \(count) \(noun). Delete them, or move them to no project."
     }
 
-    private var showsDailyQueueButton: Bool {
-        guard experiments.tidyMode == .dailyQueue, !isSelecting, !showDailyQueue else { return false }
+    private var needsTidyingScope: NeedsTidyingScope {
         if isProjectsLayout {
-            guard isProjectsRoot else { return false }
-        } else {
-            guard projectFilter == nil else { return false }
+            // Projects root: all captures that need tidying. Inside a bucket: that project only.
+            guard let openedProjectID else { return .all }
+            return .project(openedProjectID.isEmpty ? nil : openedProjectID)
         }
-        return !dailyQueue.drafts.isEmpty || (dailyQueue.isAllSet && dailyQueue.hasMoreCandidates)
+        if let projectFilter {
+            return .project(projectFilter)
+        }
+        return .all
     }
 
-    /// Count chip stays close to the button: a light wash in light mode, a dark wash in dark mode.
-    private var dailyQueueCountFill: Color {
-        colorScheme == .dark ? Color.black.opacity(0.38) : Color.black.opacity(0.05)
+    /// Root stays mounted under a pushed project; only the top screen owns the queue scope.
+    private var isActiveLibraryScreen: Bool {
+        if !isProjectsLayout { return true }
+        if let openedProjectID {
+            return projectPath.last == openedProjectID
+        }
+        return projectPath.isEmpty
+    }
+
+    private func syncNeedsTidyingScope() {
+        guard isActiveLibraryScreen else { return }
+        dailyQueue.scope = needsTidyingScope
+    }
+
+    private var showsDailyQueueButton: Bool {
+        guard isActiveLibraryScreen else { return false }
+        guard experiments.multiTidyMode == .tidySuggestions, !isSelecting, !showDailyQueue else { return false }
+        return dailyQueue.candidateCount > 0
     }
 
     private var dailyQueueButton: some View {
         let glass = experiments.libraryHeaderStyle == .glass
+        let count = dailyQueue.candidateCount
         return Button {
             showDailyQueue = true
         } label: {
-            HStack(spacing: DesignTokens.Spacing.sm) {
-                Image(systemName: dailyQueue.isAllSet ? "tray" : "tray.full")
-                    .font(.system(size: 15, weight: .semibold))
-                Text("Daily queue")
-                Group {
-                    if dailyQueue.isAllSet {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 11, weight: .bold))
-                    } else {
-                        Text("\(dailyQueue.drafts.count)")
-                            .font(DesignTokens.Typography.font(size: 13, weight: .semibold))
-                    }
-                }
-                .foregroundStyle(DesignTokens.Color.textSecondary)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 2)
-                .background(dailyQueueCountFill, in: Capsule())
-            }
-            .font(DesignTokens.Typography.button)
-            .foregroundStyle(DesignTokens.Color.textPrimary)
-            .padding(.leading, DesignTokens.Spacing.lg)
-            .padding(.trailing, DesignTokens.Spacing.sm)
-            .frame(minHeight: 48)
-            .background {
-                if glass {
-                    ZStack {
-                        Capsule().fill(.ultraThinMaterial)
-                        Capsule().fill(DesignTokens.Color.surface.opacity(colorScheme == .dark ? 0.9 : 0.94))
-                    }
-                } else {
-                    Capsule().fill(DesignTokens.Color.surface)
-                }
-            }
-            .overlay {
-                Capsule().strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
-            }
-            .shadow(color: .black.opacity(glass ? 0.12 : 0.08), radius: glass ? 10 : 6, y: 4)
+            dailyQueueLabel(glass: glass, count: count)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(dailyQueue.isAllSet ? "Daily queue, all set" : "Daily queue, \(dailyQueue.drafts.count) captures")
+        // Claim the full capsule so taps don't fall through glass/padding onto grid cards.
+        .contentShape(Capsule())
+        .accessibilityLabel("To Tidy, \(count) captures")
+    }
+
+    @ViewBuilder
+    private func dailyQueueLabel(glass: Bool, count: Int) -> some View {
+        let face = HStack(spacing: DesignTokens.Spacing.sm) {
+            Text("To Tidy")
+            Text("\(count)")
+                .font(DesignTokens.Typography.font(size: 13, weight: .semibold))
+                .foregroundStyle(DesignTokens.Color.textOnPrimary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: true)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2)
+                .background(Color.white.opacity(0.28), in: Capsule())
+        }
+        .font(DesignTokens.Typography.button)
+        .foregroundStyle(DesignTokens.Color.textOnPrimary)
+        .padding(.leading, DesignTokens.Spacing.lg)
+        .padding(.trailing, DesignTokens.Spacing.sm)
+        .frame(minHeight: 48)
+        .fixedSize(horizontal: true, vertical: false)
+        .contentShape(Capsule())
+
+        if glass {
+            // Primary fill under the glass so frost samples sky, not the photo grid (avoids muddy grey).
+            face
+                .background(DesignTokens.Color.primary, in: Capsule())
+                .glassEffect(.regular.tint(DesignTokens.Color.primary).interactive(), in: Capsule())
+                .contentShape(Capsule())
+        } else {
+            face
+                .background(DesignTokens.Color.primary, in: Capsule())
+                .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
+                .contentShape(Capsule())
+        }
     }
 
     @ViewBuilder
     private var dailyQueueScrim: some View {
-        if showDailyQueue {
+        if isActiveLibraryScreen, showDailyQueue {
             Color.black.opacity(0.32)
                 .ignoresSafeArea()
                 .onTapGesture { showDailyQueue = false }
@@ -752,7 +807,7 @@ private struct LibraryScreen: View {
 
     @ViewBuilder
     private var dailyQueueDrawer: some View {
-        if showDailyQueue {
+        if isActiveLibraryScreen, showDailyQueue {
             DailyQueueDrawer {
                 showDailyQueue = false
             }
@@ -777,8 +832,16 @@ private struct LibraryScreen: View {
     private func addNewProject() {
         if let name = library.createProject(named: newProjectText) {
             if isProjectsLayout {
-                if fixedProjectID != nil, let index = projectPath.indices.last {
-                    projectPath[index] = name
+                // Assign a fresh path so NavigationStack remounts the destination
+                // when creating a project from inside another one.
+                if fixedProjectID != nil {
+                    var next = projectPath
+                    if next.isEmpty {
+                        next = [name]
+                    } else {
+                        next[next.count - 1] = name
+                    }
+                    projectPath = next
                 } else {
                     projectPath.append(name)
                 }
@@ -867,20 +930,88 @@ private struct LibraryScreen: View {
 
     private var addButton: some View {
         let glass = experiments.libraryHeaderStyle == .glass
-        return Menu {
-            Button("Add project", systemImage: "folder.badge.plus") {
+        return VStack(alignment: .trailing, spacing: DesignTokens.Spacing.xs) {
+            if showAddMenu {
+                addMenuDropdown
+                    .transition(
+                        .opacity.combined(with: .scale(scale: 0.96, anchor: .bottomTrailing))
+                    )
+            }
+
+            Button {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    showAddMenu.toggle()
+                }
+            } label: {
+                Image(systemName: "plus")
+            }
+            .buttonStyle(GrabbitAddButtonStyle(glass: glass))
+            .buttonBorderShape(.circle)
+            .contentShape(Circle())
+            .accessibilityLabel("Add")
+            .accessibilityValue(showAddMenu ? "Expanded" : "Collapsed")
+        }
+        .fixedSize()
+        .contentShape(Rectangle())
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: showAddMenu)
+    }
+
+    private var addMenuDropdown: some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.Radius.md, style: .continuous)
+        return VStack(alignment: .leading, spacing: 0) {
+            addMenuRow(title: "Add project", systemImage: "folder.badge.plus") {
+                dismissAddMenu()
                 newProjectText = ""
                 showNewProject = true
             }
-            Button("Add media", systemImage: "photo.badge.plus") {
+            Rectangle()
+                .fill(DesignTokens.Color.separator)
+                .frame(height: 1)
+                .accessibilityHidden(true)
+            addMenuRow(title: "Add media", systemImage: "photo.badge.plus") {
+                dismissAddMenu()
                 showMediaPicker = true
             }
-        } label: {
-            Image(systemName: "plus")
         }
-        .buttonStyle(GrabbitAddButtonStyle(glass: glass))
-        .buttonBorderShape(.circle)
-        .accessibilityLabel("Add")
+        .frame(width: 168)
+        .background(DesignTokens.Color.surface, in: shape)
+        .overlay {
+            shape.strokeBorder(DesignTokens.Color.separator, lineWidth: 1)
+        }
+        .contentShape(shape)
+        .shadow(color: .black.opacity(0.08), radius: 12, y: -6)
+    }
+
+    private func addMenuRow(
+        title: String,
+        systemImage: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: DesignTokens.Spacing.sm) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(DesignTokens.Color.textSecondary)
+                    .frame(width: 22, alignment: .center)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(DesignTokens.Typography.body)
+                    .foregroundStyle(DesignTokens.Color.textPrimary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, DesignTokens.Spacing.md)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+    }
+
+    private func dismissAddMenu() {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+            showAddMenu = false
+        }
     }
 
     private func importPickedMedia(_ item: PhotosPickerItem, into project: String?) async {
@@ -1196,6 +1327,8 @@ private struct LibraryScreen: View {
             Text("\(count)")
                 .font(DesignTokens.Typography.font(size: 13, weight: .semibold))
                 .foregroundStyle(DesignTokens.Color.textSecondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: true)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
                 .background(DesignTokens.Color.field, in: Capsule())
@@ -1205,9 +1338,12 @@ private struct LibraryScreen: View {
         .padding(.leading, DesignTokens.Spacing.lg)
         .padding(.trailing, DesignTokens.Spacing.sm)
         .frame(minHeight: 48)
+        .fixedSize(horizontal: true, vertical: false)
 
         if glass {
-            face.glassEffect(.regular.tint(DesignTokens.Color.primary).interactive(), in: Capsule())
+            face
+                .background(DesignTokens.Color.primary, in: Capsule())
+                .glassEffect(.regular.tint(DesignTokens.Color.primary).interactive(), in: Capsule())
         } else {
             face
                 .background(DesignTokens.Color.primary, in: Capsule())
